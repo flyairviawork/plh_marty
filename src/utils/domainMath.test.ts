@@ -1,0 +1,146 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  computeGoalProgress,
+  computeMonthlyFinanceSummary,
+  getMonthGridDates,
+  getWeekDates,
+  layoutOverlappingTasks,
+  shiftMonthKey,
+} from './domainMath';
+import type { CalendarTask, PersonalGoal, Transaction } from '../types';
+
+test('computeMonthlyFinanceSummary calculates income, expense, net balance, and category shares', () => {
+  const txs: Transaction[] = [
+    {
+      id: '1',
+      rowIndex: 2,
+      date: '2026-12-05',
+      type: 'income',
+      category: 'Lương',
+      amount: 20000000,
+      note: '',
+      paymentMethod: 'Chuyển khoản',
+      updatedAt: '',
+    },
+    {
+      id: '2',
+      rowIndex: 3,
+      date: '2026-12-10',
+      type: 'expense',
+      category: 'Ăn uống',
+      amount: 3000000,
+      note: '',
+      paymentMethod: 'Tiền mặt',
+      updatedAt: '',
+    },
+    {
+      id: '3',
+      rowIndex: 4,
+      date: '2026-12-12',
+      type: 'expense',
+      category: 'Nhà ở',
+      amount: 7000000,
+      note: '',
+      paymentMethod: 'Chuyển khoản',
+      updatedAt: '',
+    },
+    {
+      id: '4',
+      rowIndex: 5,
+      date: '2026-11-28',
+      type: 'expense',
+      category: 'Khác',
+      amount: 9999999,
+      note: 'Previous month should be ignored',
+      paymentMethod: 'Tiền mặt',
+      updatedAt: '',
+    },
+  ];
+
+  const summary = computeMonthlyFinanceSummary(txs, '2026-12');
+  assert.equal(summary.totalIncome, 20000000);
+  assert.equal(summary.totalExpense, 10000000);
+  assert.equal(summary.netBalance, 10000000);
+  assert.equal(summary.expenseCategories[0].category, 'Nhà ở');
+  assert.equal(summary.expenseCategories[0].percentage, 70);
+  assert.equal(summary.expenseCategories[1].category, 'Ăn uống');
+  assert.equal(summary.expenseCategories[1].percentage, 30);
+});
+
+test('layoutOverlappingTasks assigns distinct columns to overlapping calendar tasks', () => {
+  const base: Omit<CalendarTask, 'id' | 'startTime' | 'endTime'> = {
+    rowIndex: 2,
+    title: 'Task',
+    date: '2026-12-17',
+    allDay: false,
+    color: 'blue',
+    completed: false,
+    priority: 'medium',
+    note: '',
+    updatedAt: '',
+  };
+
+  const tasks: CalendarTask[] = [
+    { ...base, id: 'a', startTime: '09:00', endTime: '11:00' },
+    { ...base, id: 'b', startTime: '09:30', endTime: '10:30' },
+    { ...base, id: 'c', startTime: '14:00', endTime: '15:00' },
+  ];
+
+  const positioned = layoutOverlappingTasks(tasks);
+  assert.equal(positioned.length, 3);
+  const posA = positioned.find((p) => p.task.id === 'a')!;
+  const posB = positioned.find((p) => p.task.id === 'b')!;
+  const posC = positioned.find((p) => p.task.id === 'c')!;
+
+  assert.equal(posA.totalColumns, 2);
+  assert.equal(posB.totalColumns, 2);
+  assert.notEqual(posA.column, posB.column);
+  assert.equal(posC.totalColumns, 1);
+  assert.equal(posC.column, 0);
+});
+
+test('getWeekDates returns 7 Monday-Sunday dates and getMonthGridDates returns 42 cells', () => {
+  // 2026-12-17 is a Thursday
+  const week = getWeekDates('2026-12-17');
+  assert.equal(week.length, 7);
+  assert.equal(week[0], '2026-12-14'); // Monday
+  assert.equal(week[6], '2026-12-20'); // Sunday
+
+  const grid = getMonthGridDates('2026-12-17');
+  assert.equal(grid.length, 42);
+  assert.equal(grid.filter((c) => c.inMonth).length, 31);
+  assert.equal(shiftMonthKey('2026-12', 1), '2027-01');
+  assert.equal(shiftMonthKey('2026-01', -1), '2025-12');
+});
+
+test('computeGoalProgress handles percentages, completion, and overdue calculation', () => {
+  const activeGoal: PersonalGoal = {
+    id: 'g1',
+    rowIndex: 2,
+    title: 'Đọc 24 cuốn sách',
+    category: 'Học tập',
+    currentValue: 18,
+    targetValue: 24,
+    unit: 'cuốn',
+    deadline: '2026-12-27',
+    status: 'active',
+    note: '',
+    updatedAt: '',
+  };
+
+  const progress = computeGoalProgress(activeGoal, '2026-12-17');
+  assert.equal(progress.percentage, 75);
+  assert.equal(progress.remaining, 6);
+  assert.equal(progress.isCompleted, false);
+  assert.equal(progress.daysLeft, 10);
+  assert.equal(progress.isOverdue, false);
+
+  const overdueGoal: PersonalGoal = {
+    ...activeGoal,
+    deadline: '2026-12-10',
+  };
+  const overdueProgress = computeGoalProgress(overdueGoal, '2026-12-17');
+  assert.equal(overdueProgress.isOverdue, true);
+  assert.equal(overdueProgress.daysLeft, -7);
+});

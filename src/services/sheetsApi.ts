@@ -1,0 +1,514 @@
+import type {
+  AccountProfile,
+  CalendarTask,
+  DriveSpreadsheetItem,
+  PersonalGoal,
+  SheetIdsMap,
+  SpreadsheetInfo,
+  Transaction,
+  WorkspaceData,
+} from '../types';
+import {
+  ACCOUNT_HEADERS,
+  CALENDAR_HEADERS,
+  FINANCE_HEADERS,
+  GOALS_HEADERS,
+  TAB_NAMES,
+  parseAccountProfileRows,
+  parseGoalsRows,
+  parseTasksRows,
+  parseTransactionsRows,
+  serializeAccountProfileRows,
+  serializeGoalRow,
+  serializeTaskRow,
+  serializeTransactionRow,
+} from '../utils/sheetsCodec';
+import { formatIsoDate } from '../utils/domainMath';
+
+export const DEFAULT_SPREADSHEET_TITLE = 'Nhịp Sống - Quản Lý Cá Nhân';
+
+export class AuthExpiredError extends Error {
+  constructor(message = 'Phiên đăng nhập Google đã hết hạn. Vui lòng đăng nhập lại.') {
+    super(message);
+    this.name = 'AuthExpiredError';
+  }
+}
+
+async function googleFetch(url: string, token: string, init?: RequestInit): Promise<Response> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+
+  if (res.status === 401) {
+    throw new AuthExpiredError();
+  }
+
+  if (!res.ok) {
+    let details = '';
+    try {
+      const errBody = await res.json();
+      details = errBody?.error?.message || '';
+    } catch {
+      details = res.statusText;
+    }
+    throw new Error(details || `Lỗi kết nối Google API (${res.status})`);
+  }
+
+  return res;
+}
+
+/**
+ * Lists all Google Spreadsheets created or opened with this app in the user's Google Drive.
+ */
+export async function listAppSpreadsheets(token: string): Promise<DriveSpreadsheetItem[]> {
+  const q = encodeURIComponent(
+    "mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false"
+  );
+  const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,modifiedTime,webViewLink)&orderBy=modifiedTime desc&pageSize=20`;
+  const res = await googleFetch(url, token);
+  const data = await res.json();
+  return Array.isArray(data?.files) ? data.files : [];
+}
+
+/**
+ * Searches Google Drive (scoped to files created/opened by this app) for our personal spreadsheet.
+ */
+export async function findAppSpreadsheet(token: string): Promise<SpreadsheetInfo | null> {
+  const q = encodeURIComponent(
+    `name = '${DEFAULT_SPREADSHEET_TITLE}' and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false`
+  );
+  const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,webViewLink)&orderBy=modifiedTime desc&pageSize=5`;
+  const res = await googleFetch(url, token);
+  const data = await res.json();
+  const file = data?.files?.[0];
+  if (!file?.id) return null;
+
+  return ensureSpreadsheetTabs(token, file.id);
+}
+
+/**
+ * Creates a brand new Google Spreadsheet in the user's Google Drive with 3 structured tabs:
+ * ThuChi, CongViec, MucTieu.
+ */
+export async function createAppSpreadsheet(token: string): Promise<SpreadsheetInfo> {
+  const createRes = await googleFetch('https://sheets.googleapis.com/v4/spreadsheets', token, {
+    method: 'POST',
+    body: JSON.stringify({
+      properties: {
+        title: DEFAULT_SPREADSHEET_TITLE,
+        locale: 'vi_VN',
+      },
+      sheets: [
+        {
+          properties: {
+            title: TAB_NAMES.FINANCE,
+            gridProperties: { frozenRowCount: 1 },
+          },
+        },
+        {
+          properties: {
+            title: TAB_NAMES.CALENDAR,
+            gridProperties: { frozenRowCount: 1 },
+          },
+        },
+        {
+          properties: {
+            title: TAB_NAMES.GOALS,
+            gridProperties: { frozenRowCount: 1 },
+          },
+        },
+        {
+          properties: {
+            title: TAB_NAMES.ACCOUNT,
+            gridProperties: { frozenRowCount: 1 },
+          },
+        },
+      ],
+    }),
+  });
+
+  const created = await createRes.json();
+  const spreadsheetId: string = created.spreadsheetId;
+  const sheetIds = extractSheetIds(created.sheets || []);
+
+  // Populate clean headers in all 4 tabs in a single batchUpdate
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`,
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        valueInputOption: 'USER_ENTERED',
+        data: [
+          { range: `${TAB_NAMES.FINANCE}!A1:H1`, values: [FINANCE_HEADERS] },
+          { range: `${TAB_NAMES.CALENDAR}!A1:K1`, values: [CALENDAR_HEADERS] },
+          { range: `${TAB_NAMES.GOALS}!A1:J1`, values: [GOALS_HEADERS] },
+          { range: `${TAB_NAMES.ACCOUNT}!A1:C1`, values: [ACCOUNT_HEADERS] },
+        ],
+      }),
+    }
+  );
+
+  // Format header rows cleanly (bold, subtle slate tint)
+  const formatRequests = Object.values(sheetIds)
+    .filter((id): id is number => typeof id === 'number')
+    .map((sheetId) => ({
+      repeatCell: {
+        range: { sheetId, startRowIndex: 0, endRowIndex: 1 },
+        cell: {
+          userEnteredFormat: {
+            backgroundColor: { red: 0.94, green: 0.96, blue: 0.99 },
+            textFormat: { bold: true, foregroundColor: { red: 0.06, green: 0.09, blue: 0.16 } },
+          },
+        },
+        fields: 'userEnteredFormat(backgroundColor,textFormat)',
+      },
+    }));
+
+  if (formatRequests.length > 0) {
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+      token,
+      {
+        method: 'POST',
+        body: JSON.stringify({ requests: formatRequests }),
+      }
+    );
+  }
+
+  return {
+    spreadsheetId,
+    title: created.properties?.title || DEFAULT_SPREADSHEET_TITLE,
+    spreadsheetUrl:
+      created.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
+    sheetIds,
+  };
+}
+
+function extractSheetIds(
+  sheets: Array<{ properties?: { title?: string; sheetId?: number } }>
+): SheetIdsMap {
+  const map: SheetIdsMap = {};
+  for (const s of sheets) {
+    const title = s.properties?.title;
+    const id = s.properties?.sheetId;
+    if (typeof id !== 'number') continue;
+    if (title === TAB_NAMES.FINANCE) map.ThuChi = id;
+    if (title === TAB_NAMES.CALENDAR) map.CongViec = id;
+    if (title === TAB_NAMES.GOALS) map.MucTieu = id;
+    if (title === TAB_NAMES.ACCOUNT) map.TaiKhoan = id;
+  }
+  return map;
+}
+
+/**
+ * Inspects an existing Google Spreadsheet, creates any missing tabs (ThuChi, CongViec, MucTieu, TaiKhoan),
+ * and ensures their header rows exist. Never assumes "Sheet1".
+ */
+export async function ensureSpreadsheetTabs(
+  token: string,
+  spreadsheetId: string
+): Promise<SpreadsheetInfo> {
+  const metaRes = await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=spreadsheetId,spreadsheetUrl,properties.title,sheets.properties(sheetId,title)`,
+    token
+  );
+  const meta = await metaRes.json();
+  const existingSheets: Array<{ properties?: { title?: string; sheetId?: number } }> =
+    meta.sheets || [];
+  const existingTitles = new Set(existingSheets.map((s) => s.properties?.title));
+
+  const requiredTabs = [
+    { title: TAB_NAMES.FINANCE, headers: FINANCE_HEADERS, endCol: 'H' },
+    { title: TAB_NAMES.CALENDAR, headers: CALENDAR_HEADERS, endCol: 'K' },
+    { title: TAB_NAMES.GOALS, headers: GOALS_HEADERS, endCol: 'J' },
+    { title: TAB_NAMES.ACCOUNT, headers: ACCOUNT_HEADERS, endCol: 'C' },
+  ];
+
+  const missingTabs = requiredTabs.filter((t) => !existingTitles.has(t.title));
+
+  if (missingTabs.length > 0) {
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+      token,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          requests: missingTabs.map((t) => ({
+            addSheet: {
+              properties: {
+                title: t.title,
+                gridProperties: { frozenRowCount: 1 },
+              },
+            },
+          })),
+        }),
+      }
+    );
+
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`,
+      token,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          valueInputOption: 'USER_ENTERED',
+          data: missingTabs.map((t) => ({
+            range: `${t.title}!A1:${t.endCol}1`,
+            values: [t.headers],
+          })),
+        }),
+      }
+    );
+
+    // Re-fetch updated sheet IDs
+    const refreshedRes = await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=spreadsheetId,spreadsheetUrl,properties.title,sheets.properties(sheetId,title)`,
+      token
+    );
+    const refreshed = await refreshedRes.json();
+    return {
+      spreadsheetId,
+      title: refreshed.properties?.title || DEFAULT_SPREADSHEET_TITLE,
+      spreadsheetUrl:
+        refreshed.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
+      sheetIds: extractSheetIds(refreshed.sheets || []),
+    };
+  }
+
+  return {
+    spreadsheetId,
+    title: meta.properties?.title || DEFAULT_SPREADSHEET_TITLE,
+    spreadsheetUrl:
+      meta.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
+    sheetIds: extractSheetIds(existingSheets),
+  };
+}
+
+/**
+ * Pulls live 2-way data from all 4 tabs (ThuChi, CongViec, MucTieu, TaiKhoan) in a single batchGet call.
+ */
+export async function fetchWorkspaceData(
+  token: string,
+  spreadsheetId: string
+): Promise<WorkspaceData> {
+  const info = await ensureSpreadsheetTabs(token, spreadsheetId);
+  const ranges = [
+    `${TAB_NAMES.FINANCE}!A1:H2000`,
+    `${TAB_NAMES.CALENDAR}!A1:K2000`,
+    `${TAB_NAMES.GOALS}!A1:J1000`,
+    `${TAB_NAMES.ACCOUNT}!A1:C100`,
+  ];
+  const query = ranges.map((r) => `ranges=${encodeURIComponent(r)}`).join('&');
+  const res = await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchGet?${query}`,
+    token
+  );
+  const data = await res.json();
+  const valueRanges: Array<{ values?: string[][] }> = data.valueRanges || [];
+  const todayIso = formatIsoDate(new Date());
+
+  const financeRows = valueRanges[0]?.values || [];
+  const calendarRows = valueRanges[1]?.values || [];
+  const goalsRows = valueRanges[2]?.values || [];
+  const accountRows = valueRanges[3]?.values || [];
+
+  // Ensure headers exist if user cleared row 1 in Sheets
+  const headerFixes: Array<{ range: string; values: string[][] }> = [];
+  if (financeRows.length === 0) {
+    headerFixes.push({ range: `${TAB_NAMES.FINANCE}!A1:H1`, values: [FINANCE_HEADERS] });
+  }
+  if (calendarRows.length === 0) {
+    headerFixes.push({ range: `${TAB_NAMES.CALENDAR}!A1:K1`, values: [CALENDAR_HEADERS] });
+  }
+  if (goalsRows.length === 0) {
+    headerFixes.push({ range: `${TAB_NAMES.GOALS}!A1:J1`, values: [GOALS_HEADERS] });
+  }
+  if (accountRows.length === 0) {
+    headerFixes.push({ range: `${TAB_NAMES.ACCOUNT}!A1:C1`, values: [ACCOUNT_HEADERS] });
+  }
+  if (headerFixes.length > 0) {
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`,
+      token,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          valueInputOption: 'USER_ENTERED',
+          data: headerFixes,
+        }),
+      }
+    );
+  }
+
+  return {
+    transactions: parseTransactionsRows(financeRows, todayIso),
+    tasks: parseTasksRows(calendarRows, todayIso),
+    goals: parseGoalsRows(goalsRows, todayIso),
+    accountProfile: parseAccountProfileRows(accountRows),
+    sheetIds: info.sheetIds,
+    spreadsheetTitle: info.title,
+    spreadsheetUrl: info.spreadsheetUrl,
+  };
+}
+
+export async function saveAccountProfileToSheet(
+  token: string,
+  spreadsheetId: string,
+  profile: AccountProfile
+): Promise<void> {
+  const rows = serializeAccountProfileRows(profile);
+  const range = `${TAB_NAMES.ACCOUNT}!A1:C${rows.length}`;
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      range
+    )}?valueInputOption=USER_ENTERED`,
+    token,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ values: rows }),
+    }
+  );
+}
+
+export async function appendTransactionToSheet(
+  token: string,
+  spreadsheetId: string,
+  tx: Omit<Transaction, 'rowIndex'>
+): Promise<void> {
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      `${TAB_NAMES.FINANCE}!A:H`
+    )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify({ values: [serializeTransactionRow(tx)] }),
+    }
+  );
+}
+
+export async function updateTransactionInSheet(
+  token: string,
+  spreadsheetId: string,
+  tx: Transaction
+): Promise<void> {
+  const range = `${TAB_NAMES.FINANCE}!A${tx.rowIndex}:H${tx.rowIndex}`;
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      range
+    )}?valueInputOption=USER_ENTERED`,
+    token,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ values: [serializeTransactionRow(tx)] }),
+    }
+  );
+}
+
+export async function appendTaskToSheet(
+  token: string,
+  spreadsheetId: string,
+  task: Omit<CalendarTask, 'rowIndex'>
+): Promise<void> {
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      `${TAB_NAMES.CALENDAR}!A:K`
+    )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify({ values: [serializeTaskRow(task)] }),
+    }
+  );
+}
+
+export async function updateTaskInSheet(
+  token: string,
+  spreadsheetId: string,
+  task: CalendarTask
+): Promise<void> {
+  const range = `${TAB_NAMES.CALENDAR}!A${task.rowIndex}:K${task.rowIndex}`;
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      range
+    )}?valueInputOption=USER_ENTERED`,
+    token,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ values: [serializeTaskRow(task)] }),
+    }
+  );
+}
+
+export async function appendGoalToSheet(
+  token: string,
+  spreadsheetId: string,
+  goal: Omit<PersonalGoal, 'rowIndex'>
+): Promise<void> {
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      `${TAB_NAMES.GOALS}!A:J`
+    )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify({ values: [serializeGoalRow(goal)] }),
+    }
+  );
+}
+
+export async function updateGoalInSheet(
+  token: string,
+  spreadsheetId: string,
+  goal: PersonalGoal
+): Promise<void> {
+  const range = `${TAB_NAMES.GOALS}!A${goal.rowIndex}:J${goal.rowIndex}`;
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      range
+    )}?valueInputOption=USER_ENTERED`,
+    token,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ values: [serializeGoalRow(goal)] }),
+    }
+  );
+}
+
+export async function deleteSheetRow(
+  token: string,
+  spreadsheetId: string,
+  sheetId: number,
+  rowIndex: number
+): Promise<void> {
+  if (rowIndex <= 1) {
+    throw new Error('Không thể xóa dòng tiêu đề của bảng tính.');
+  }
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        requests: [
+          {
+            deleteDimension: {
+              range: {
+                sheetId,
+                dimension: 'ROWS',
+                startIndex: rowIndex - 1, // 0-based inclusive
+                endIndex: rowIndex, // 0-based exclusive
+              },
+            },
+          },
+        ],
+      }),
+    }
+  );
+}

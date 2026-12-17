@@ -1,0 +1,6 @@
+{
+  "name": "Nhịp Sống",
+  "description": "Ứng dụng di động theo dõi thu chi cá nhân, lịch công việc giao diện Google Calendar và mục tiêu cá nhân đồng bộ hai chiều với Google Sheets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
