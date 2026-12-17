@@ -45,6 +45,7 @@ import {
   updateTransactionInSheet,
 } from './services/sheetsApi';
 import { formatVnd } from './utils/domainMath';
+import { formatGoogleAuthError } from './utils/authErrors';
 import { DEFAULT_ACCOUNT_PROFILE, TAB_NAMES } from './utils/sheetsCodec';
 import { SignedOutLanding } from './components/SignedOutLanding';
 import { SheetSetupScreen } from './components/SheetSetupScreen';
@@ -104,6 +105,7 @@ export default function App() {
 
   // Connected Google Sheet & Drive state
   const [isDiscoveringSheet, setIsDiscoveringSheet] = useState(false);
+  const [hasDiscoveredSheet, setHasDiscoveredSheet] = useState(false);
   const [spreadsheetId, setSpreadsheetId] = useState<string | null>(null);
   const [spreadsheetTitle, setSpreadsheetTitle] = useState(DEFAULT_SPREADSHEET_TITLE);
   const [spreadsheetUrl, setSpreadsheetUrl] = useState('');
@@ -160,6 +162,7 @@ export default function App() {
       () => {
         setUser(null);
         setToken(null);
+        setHasDiscoveredSheet(false);
         setNeedsAuth(true);
         setIsCheckingAuth(false);
       }
@@ -232,16 +235,27 @@ export default function App() {
           }
         }
 
-        const existing = await findAppSpreadsheet(activeToken);
-        if (existing) {
-          saveSheetId(activeUser.email, existing.spreadsheetId);
-          setSpreadsheetId(existing.spreadsheetId);
-          setSpreadsheetTitle(existing.title);
-          setSpreadsheetUrl(existing.spreadsheetUrl);
-          setSheetIds(existing.sheetIds);
-          await loadFromSheet(activeToken, existing.spreadsheetId, true);
-        } else {
-          setSpreadsheetId(null);
+        try {
+          const existing = await findAppSpreadsheet(activeToken);
+          if (existing) {
+            saveSheetId(activeUser.email, existing.spreadsheetId);
+            setSpreadsheetId(existing.spreadsheetId);
+            setSpreadsheetTitle(existing.title);
+            setSpreadsheetUrl(existing.spreadsheetUrl);
+            setSheetIds(existing.sheetIds);
+            await loadFromSheet(activeToken, existing.spreadsheetId, true);
+          } else {
+            setSpreadsheetId(null);
+          }
+        } catch (err) {
+          if (!handleAuthError(err)) {
+            setSpreadsheetId(null);
+            setSyncError(
+              err instanceof Error
+                ? err.message
+                : 'Không thể tự động tìm bảng tính trên Google Drive. Bạn có thể tạo Sheet mới hoặc dán link bên dưới.'
+            );
+          }
         }
       } catch (err) {
         if (!handleAuthError(err)) {
@@ -250,18 +264,34 @@ export default function App() {
           );
         }
       } finally {
+        setHasDiscoveredSheet(true);
         setIsDiscoveringSheet(false);
       }
     },
     [handleAuthError, loadFromSheet]
   );
 
-  // Trigger discovery once authenticated
+  // Trigger discovery once per sign-in session (guarded by hasDiscoveredSheet to prevent loops)
   useEffect(() => {
-    if (!needsAuth && token && user && !spreadsheetId && !isDiscoveringSheet) {
+    if (
+      !needsAuth &&
+      token &&
+      user &&
+      !spreadsheetId &&
+      !hasDiscoveredSheet &&
+      !isDiscoveringSheet
+    ) {
       void discoverOrConnectSheet(token, user);
     }
-  }, [needsAuth, token, user, spreadsheetId, isDiscoveringSheet, discoverOrConnectSheet]);
+  }, [
+    needsAuth,
+    token,
+    user,
+    spreadsheetId,
+    hasDiscoveredSheet,
+    isDiscoveringSheet,
+    discoverOrConnectSheet,
+  ]);
 
   // 2-way automatic pull when returning from Google Sheets app or periodically
   useEffect(() => {
@@ -293,6 +323,7 @@ export default function App() {
       const result = await googleSignIn();
       if (result) {
         hasAppliedDefaultTabRef.current = false;
+        setHasDiscoveredSheet(false);
         setUser(result.user);
         setToken(result.accessToken);
         setNeedsAuth(false);
@@ -300,9 +331,7 @@ export default function App() {
       }
     } catch (err) {
       console.error('Login failed:', err);
-      setAuthNotice(
-        'Đăng nhập đã bị hủy hoặc trình duyệt chặn cửa sổ bật lên. Vui lòng cho phép pop-up và thử lại.'
-      );
+      setAuthNotice(formatGoogleAuthError(err));
     } finally {
       setIsLoggingIn(false);
     }
@@ -315,6 +344,7 @@ export default function App() {
       const result = await googleSignIn();
       if (result) {
         hasAppliedDefaultTabRef.current = false;
+        setHasDiscoveredSheet(false);
         setUser(result.user);
         setToken(result.accessToken);
         setNeedsAuth(false);
@@ -328,9 +358,7 @@ export default function App() {
       }
     } catch (err) {
       console.error('Account switch failed:', err);
-      setSyncError(
-        'Không thể đổi tài khoản Google. Vui lòng cho phép cửa sổ bật lên và thử lại.'
-      );
+      setSyncError(formatGoogleAuthError(err));
     } finally {
       setIsLoggingIn(false);
     }
@@ -351,6 +379,7 @@ export default function App() {
           showToast('Đã làm mới phiên đăng nhập và đồng bộ dữ liệu.');
         } else {
           hasAppliedDefaultTabRef.current = false;
+          setHasDiscoveredSheet(false);
           setSpreadsheetId(null);
           setTransactions([]);
           setTasks([]);
@@ -361,7 +390,7 @@ export default function App() {
       }
     } catch (err) {
       console.error('Session refresh failed:', err);
-      setSyncError('Không thể làm mới phiên Google. Vui lòng thử lại.');
+      setSyncError(formatGoogleAuthError(err));
     } finally {
       setIsLoggingIn(false);
     }
@@ -370,6 +399,7 @@ export default function App() {
   const handleClearLocalSheetCache = () => {
     clearSavedSheetId(user?.email);
     hasAppliedDefaultTabRef.current = false;
+    setHasDiscoveredSheet(true);
     setSpreadsheetId(null);
     setTransactions([]);
     setTasks([]);
@@ -381,6 +411,7 @@ export default function App() {
   const handleSignOut = async () => {
     await logout();
     hasAppliedDefaultTabRef.current = false;
+    setHasDiscoveredSheet(false);
     setUser(null);
     setToken(null);
     setSpreadsheetId(null);
@@ -733,11 +764,21 @@ export default function App() {
 
   if (isDiscoveringSheet) {
     return (
-      <div className="min-h-dvh bg-slate-50 flex flex-col items-center justify-center gap-3 p-6">
+      <div className="min-h-dvh bg-slate-50 flex flex-col items-center justify-center gap-4 p-6 text-center">
         <Loader2 className="h-7 w-7 animate-spin text-blue-700" />
-        <p className="text-sm font-medium text-slate-600">
+        <p className="text-sm font-medium text-slate-700">
           Đang tìm Google Sheet cá nhân trong Drive của bạn...
         </p>
+        <button
+          type="button"
+          onClick={() => {
+            setHasDiscoveredSheet(true);
+            setIsDiscoveringSheet(false);
+          }}
+          className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 transition-colors"
+        >
+          Tự tạo hoặc chọn Google Sheet ngay
+        </button>
       </div>
     );
   }

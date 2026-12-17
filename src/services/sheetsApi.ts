@@ -171,14 +171,18 @@ export async function createAppSpreadsheet(token: string): Promise<SpreadsheetIn
     }));
 
   if (formatRequests.length > 0) {
-    await googleFetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
-      token,
-      {
-        method: 'POST',
-        body: JSON.stringify({ requests: formatRequests }),
-      }
-    );
+    try {
+      await googleFetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+        token,
+        {
+          method: 'POST',
+          body: JSON.stringify({ requests: formatRequests }),
+        }
+      );
+    } catch {
+      // Non-blocking cosmetic header formatting
+    }
   }
 
   return {
