@@ -1,17 +1,49 @@
-import { ArrowLeftRight, CalendarDays, Loader2, ShieldCheck, Target, Wallet } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeftRight,
+  CalendarDays,
+  Check,
+  Copy,
+  Loader2,
+  ShieldCheck,
+  Target,
+  Wallet,
+} from 'lucide-react';
+import { canUseRedirectAuth, getMobileAuthEnvironment } from '../utils/mobileAuthEnv';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface SignedOutLandingProps {
   onSignIn: () => void;
+  onSignInRedirect?: () => void;
   isSigningIn: boolean;
   notice: string | null;
 }
 
 export function SignedOutLanding({
   onSignIn,
+  onSignInRedirect,
   isSigningIn,
   notice,
 }: SignedOutLandingProps) {
+  const env = useMemo(() => getMobileAuthEnvironment(), []);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [copiedHost, setCopiedHost] = useState(false);
+
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+  const showRedirectOption = Boolean(onSignInRedirect && env.isMobile && canUseRedirectAuth(env));
+  const isDomainError = Boolean(notice && notice.includes('Authorized domains') && currentHost);
+
+  const copyText = async (text: string, onDone: (v: boolean) => void) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      onDone(true);
+      window.setTimeout(() => onDone(false), 2500);
+    } catch {
+      // Fallback ignored on restricted WebViews
+    }
+  };
+
   return (
     <div className="min-h-dvh bg-slate-50 text-slate-900 flex flex-col">
       {/* Clean Top Bar */}
@@ -72,6 +104,32 @@ export function SignedOutLanding({
 
             {/* Connect CTA block */}
             <div className="pt-2 space-y-3.5 max-w-md">
+              {env.isInAppBrowser && (
+                <div
+                  role="alert"
+                  className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3.5 space-y-2.5 text-sm text-amber-950"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                    <p className="text-xs leading-relaxed">
+                      Bạn đang mở trong trình duyệt nhúng (Zalo, Messenger, Facebook…). Google chặn
+                      đăng nhập tại đây — hãy mở đường dẫn bằng <strong>Chrome</strong> hoặc{' '}
+                      <strong>Safari</strong>.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void copyText(window.location.href, setCopiedUrl)
+                    }
+                    className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-white border border-amber-300 text-xs font-semibold text-amber-900 hover:bg-amber-100 inline-flex items-center gap-1.5"
+                  >
+                    {copiedUrl ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedUrl ? 'Đã sao chép đường dẫn!' : 'Sao chép link để mở Chrome / Safari'}
+                  </button>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
@@ -113,12 +171,39 @@ export function SignedOutLanding({
                 <PWAInstallButton variant="compact" />
               </div>
 
+              {showRedirectOption && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={onSignInRedirect}
+                    disabled={isSigningIn}
+                    className="min-h-[38px] text-xs font-semibold text-blue-700 hover:text-blue-800 underline underline-offset-2 disabled:opacity-50"
+                  >
+                    Không bật được cửa sổ? Thử đăng nhập chuyển trang
+                  </button>
+                </div>
+              )}
+
               {notice && (
                 <div
                   role="alert"
-                  className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-800"
+                  className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-800 space-y-2.5"
                 >
-                  {notice}
+                  <p className="leading-relaxed">{notice}</p>
+                  {isDomainError && (
+                    <button
+                      type="button"
+                      onClick={() => void copyText(currentHost, setCopiedHost)}
+                      className="min-h-[38px] px-3 py-1.5 rounded-lg bg-white border border-rose-200 text-xs font-semibold text-rose-800 hover:bg-rose-100 inline-flex items-center gap-1.5"
+                    >
+                      {copiedHost ? (
+                        <Check className="h-3.5 w-3.5" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      {copiedHost ? `Đã sao chép ${currentHost}` : `Sao chép tên miền: ${currentHost}`}
+                    </button>
+                  )}
                 </div>
               )}
 
