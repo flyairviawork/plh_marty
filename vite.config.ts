@@ -57,7 +57,9 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/image_*.png'],
           navigateFallbackDenylist: [/^\/__\/auth/],
           runtimeCaching: [
             {

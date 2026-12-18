@@ -24,7 +24,6 @@ import type {
 import {
   clearCachedToken,
   googleSignIn,
-  googleSignInRedirect,
   initAuth,
   logout,
 } from './services/googleAuth';
@@ -160,15 +159,12 @@ export default function App() {
         setNeedsAuth(false);
         setIsCheckingAuth(false);
       },
-      (redirectError) => {
+      () => {
         setUser(null);
         setToken(null);
         setHasDiscoveredSheet(false);
         setNeedsAuth(true);
         setIsCheckingAuth(false);
-        if (redirectError) {
-          setAuthNotice(formatGoogleAuthError(redirectError));
-        }
       }
     );
     return unsubscribe;
@@ -337,18 +333,6 @@ export default function App() {
       console.error('Login failed:', err);
       setAuthNotice(formatGoogleAuthError(err));
     } finally {
-      setIsLoggingIn(false);
-    }
-  };
-
-  const handleLoginRedirect = async () => {
-    setIsLoggingIn(true);
-    setAuthNotice(null);
-    try {
-      await googleSignInRedirect();
-    } catch (err) {
-      console.error('Redirect login failed:', err);
-      setAuthNotice(formatGoogleAuthError(err));
       setIsLoggingIn(false);
     }
   };
@@ -770,7 +754,6 @@ export default function App() {
       <>
         <SignedOutLanding
           onSignIn={handleLogin}
-          onSignInRedirect={handleLoginRedirect}
           isSigningIn={isLoggingIn}
           notice={authNotice}
         />

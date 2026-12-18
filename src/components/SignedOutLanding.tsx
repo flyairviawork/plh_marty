@@ -10,19 +10,17 @@ import {
   Target,
   Wallet,
 } from 'lucide-react';
-import { canUseRedirectAuth, getMobileAuthEnvironment } from '../utils/mobileAuthEnv';
+import { getMobileAuthEnvironment } from '../utils/mobileAuthEnv';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface SignedOutLandingProps {
   onSignIn: () => void;
-  onSignInRedirect?: () => void;
   isSigningIn: boolean;
   notice: string | null;
 }
 
 export function SignedOutLanding({
   onSignIn,
-  onSignInRedirect,
   isSigningIn,
   notice,
 }: SignedOutLandingProps) {
@@ -31,7 +29,6 @@ export function SignedOutLanding({
   const [copiedHost, setCopiedHost] = useState(false);
 
   const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
-  const showRedirectOption = Boolean(onSignInRedirect && env.isMobile && canUseRedirectAuth(env));
   const isDomainError = Boolean(notice && notice.includes('Authorized domains') && currentHost);
 
   const copyText = async (text: string, onDone: (v: boolean) => void) => {
@@ -170,19 +167,6 @@ export function SignedOutLanding({
 
                 <PWAInstallButton variant="compact" />
               </div>
-
-              {showRedirectOption && (
-                <div>
-                  <button
-                    type="button"
-                    onClick={onSignInRedirect}
-                    disabled={isSigningIn}
-                    className="min-h-[38px] text-xs font-semibold text-blue-700 hover:text-blue-800 underline underline-offset-2 disabled:opacity-50"
-                  >
-                    Không bật được cửa sổ? Thử đăng nhập chuyển trang
-                  </button>
-                </div>
-              )}
 
               {notice && (
                 <div
