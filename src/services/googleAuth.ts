@@ -13,6 +13,7 @@ import firebaseConfig from '../../firebase-applet-config.json';
 export const SCOPES = [
   'https://www.googleapis.com/auth/spreadsheets',
   'https://www.googleapis.com/auth/drive.file',
+  'https://www.googleapis.com/auth/calendar.events',
 ];
 
 const app = initializeApp(firebaseConfig);
@@ -29,13 +30,20 @@ let cachedAccessToken: string | null = null;
 
 function createGoogleProvider(options?: {
   forceAccountSelect?: boolean;
+  forceConsent?: boolean;
   loginHint?: string | null;
 }): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
   SCOPES.forEach((scope) => provider.addScope(scope));
 
   const customParams: Record<string, string> = {};
-  if (options?.forceAccountSelect) {
+  if (options?.forceConsent) {
+    customParams.prompt = 'consent';
+    const hint = options?.loginHint ?? auth.currentUser?.email ?? null;
+    if (hint) {
+      customParams.login_hint = hint;
+    }
+  } else if (options?.forceAccountSelect) {
     customParams.prompt = 'select_account';
   } else {
     const hint = options?.loginHint ?? auth.currentUser?.email ?? null;
@@ -77,6 +85,7 @@ export const initAuth = (
 
 export interface GoogleSignInOptions {
   forceAccountSelect?: boolean;
+  forceConsent?: boolean;
   loginHint?: string | null;
 }
 

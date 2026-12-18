@@ -40,6 +40,7 @@ export const CALENDAR_HEADERS = [
   'UuTien',
   'GhiChu',
   'CapNhatLuc',
+  'GoogleEventID',
 ];
 
 export const GOALS_HEADERS = [
@@ -267,6 +268,7 @@ export function parseTasksRows(rows: string[][], todayIso: string): CalendarTask
     const priority: TaskPriority = VALID_PRIORITIES.includes(rawPriority) ? rawPriority : 'medium';
     const note = String(row[9] ?? '').trim();
     const updatedAt = String(row[10] ?? '').trim() || '';
+    const googleEventId = String(row[11] ?? '').trim() || undefined;
 
     results.push({
       id,
@@ -281,6 +283,8 @@ export function parseTasksRows(rows: string[][], todayIso: string): CalendarTask
       priority,
       note,
       updatedAt,
+      googleEventId,
+      source: 'sheet',
     });
   }
 
@@ -300,6 +304,7 @@ export function serializeTaskRow(task: Omit<CalendarTask, 'rowIndex'>): (string 
     task.priority,
     task.note,
     task.updatedAt,
+    task.googleEventId ?? '',
   ];
 }
 

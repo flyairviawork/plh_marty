@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   ArrowLeftRight,
@@ -44,9 +44,21 @@ import {
   updateTaskInSheet,
   updateTransactionInSheet,
 } from './services/sheetsApi';
+import {
+  CalendarPermissionError,
+  createGoogleCalendarEvent,
+  deleteGoogleCalendarEvent,
+  listGoogleCalendarEvents,
+  updateGoogleCalendarEvent,
+} from './services/googleCalendarApi';
 import { formatVnd } from './utils/domainMath';
 import { formatGoogleAuthError } from './utils/authErrors';
-import { DEFAULT_ACCOUNT_PROFILE, TAB_NAMES } from './utils/sheetsCodec';
+import {
+  computeCalendarSyncPlan,
+  mergeTasksWithGoogleEvents,
+  type GoogleCalendarEvent,
+} from './utils/googleCalendarMapper';
+import { DEFAULT_ACCOUNT_PROFILE, TAB_NAMES, createItemId } from './utils/sheetsCodec';
 import {
   clearLastActiveTab,
   clearWorkspaceCache,
@@ -66,6 +78,16 @@ import { ConfirmActionDialog } from './components/ConfirmActionDialog';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 
 const SHEET_ID_STORAGE_PREFIX = 'nhipsong_sheet_id_';
+const GCAL_SYNC_PREF_KEY = 'nhipsong_gcal_sync_enabled_v1';
+
+function loadCalendarSyncPref(): boolean {
+  try {
+    const val = window.localStorage.getItem(GCAL_SYNC_PREF_KEY);
+    return val === null ? true : val === 'true';
+  } catch {
+    return true;
+  }
+}
 
 function getSavedSheetId(email: string | null | undefined): string | null {
   if (!email) return null;
@@ -120,9 +142,10 @@ export default function App() {
   const [sheetIds, setSheetIds] = useState<SheetIdsMap>({});
   const [driveFiles, setDriveFiles] = useState<DriveSpreadsheetItem[]>([]);
 
-  // Live Google Sheets data
+  // Live Google Sheets & Google Calendar data
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [tasks, setTasks] = useState<CalendarTask[]>([]);
+  const [googleEvents, setGoogleEvents] = useState<GoogleCalendarEvent[]>([]);
   const [goals, setGoals] = useState<PersonalGoal[]>([]);
   const [accountProfile, setAccountProfile] = useState<AccountProfile>(DEFAULT_ACCOUNT_PROFILE);
   const hasAppliedDefaultTabRef = useRef(false);
@@ -130,11 +153,33 @@ export default function App() {
   // UI & Sync state
   const [activeTab, setActiveTab] = useState<ActiveTab>('calendar');
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isSyncingCalendar, setIsSyncingCalendar] = useState(false);
+  const [calendarSyncEnabled, setCalendarSyncEnabled] = useState<boolean>(loadCalendarSyncPref);
+  const [calendarPermissionNeeded, setCalendarPermissionNeeded] = useState(false);
   const [isInitialDataLoad, setIsInitialDataLoad] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [autoSyncEnabled, setAutoSyncEnabled] = useState(true);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const mergedCalendarTasks = useMemo(
+    () => mergeTasksWithGoogleEvents(tasks, googleEvents),
+    [tasks, googleEvents]
+  );
+
+  const calendarSyncPlan = useMemo(
+    () => computeCalendarSyncPlan(tasks, googleEvents),
+    [tasks, googleEvents]
+  );
+
+  const handleToggleCalendarSync = useCallback((enabled: boolean) => {
+    setCalendarSyncEnabled(enabled);
+    try {
+      window.localStorage.setItem(GCAL_SYNC_PREF_KEY, String(enabled));
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
 
   // Mandatory explicit confirmation dialog state
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
@@ -228,12 +273,38 @@ export default function App() {
     return unsubscribe;
   }, []);
 
-  // Load workspace data from a connected Google Sheet
+  // Pull live events from user's primary Google Calendar
+  const loadGoogleCalendar = useCallback(
+    async (activeToken: string): Promise<GoogleCalendarEvent[] | null> => {
+      setIsSyncingCalendar(true);
+      try {
+        const events = await listGoogleCalendarEvents(activeToken);
+        setGoogleEvents(events);
+        setCalendarPermissionNeeded(false);
+        return events;
+      } catch (err) {
+        if (err instanceof CalendarPermissionError) {
+          setCalendarPermissionNeeded(true);
+          setGoogleEvents([]);
+          return null;
+        }
+        handleAuthError(err);
+        return null;
+      } finally {
+        setIsSyncingCalendar(false);
+      }
+    },
+    [handleAuthError]
+  );
+
+  // Load workspace data from a connected Google Sheet (+ Google Calendar in parallel)
   const loadFromSheet = useCallback(
     async (activeToken: string, targetSheetId: string, showSpinner = false) => {
       if (showSpinner) setIsInitialDataLoad(true);
       setIsSyncing(true);
       setSyncError(null);
+      // Pull Google Calendar events concurrently without blocking Google Sheets
+      void loadGoogleCalendar(activeToken);
       try {
         const data = await fetchWorkspaceData(activeToken, targetSheetId);
         const syncedTime = formatTimeNow();
@@ -277,7 +348,7 @@ export default function App() {
         setIsInitialDataLoad(false);
       }
     },
-    [handleAuthError, user?.email]
+    [handleAuthError, loadGoogleCalendar, user?.email]
   );
 
   // Auto-discover user's spreadsheet after sign-in
@@ -443,6 +514,8 @@ export default function App() {
         setSpreadsheetId(null);
         setTransactions([]);
         setTasks([]);
+        setGoogleEvents([]);
+        setCalendarPermissionNeeded(false);
         setGoals([]);
         setAccountProfile(DEFAULT_ACCOUNT_PROFILE);
         setDriveFiles([]);
@@ -536,6 +609,32 @@ export default function App() {
     showToast('Đã gỡ liên kết lưu trên trình duyệt. Hãy chọn hoặc tạo Sheet mới.');
   };
 
+  const handleGrantCalendarPermission = async () => {
+    setIsLoggingIn(true);
+    setSyncError(null);
+    try {
+      const result = await googleSignIn({
+        forceConsent: true,
+        loginHint: user?.email ?? null,
+      });
+      if (result) {
+        setUser(result.user);
+        setToken(result.accessToken);
+        setNeedsAuth(false);
+        setCalendarPermissionNeeded(false);
+        const events = await loadGoogleCalendar(result.accessToken);
+        if (events !== null) {
+          showToast(`Đã kết nối Google Calendar (${events.length} sự kiện).`);
+        }
+      }
+    } catch (err) {
+      console.error('Calendar permission grant failed:', err);
+      setSyncError(formatGoogleAuthError(err));
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
   const handleSignOut = async () => {
     const emailToClear = user?.email;
     await logout();
@@ -548,6 +647,8 @@ export default function App() {
     setSpreadsheetId(null);
     setTransactions([]);
     setTasks([]);
+    setGoogleEvents([]);
+    setCalendarPermissionNeeded(false);
     setGoals([]);
     setAccountProfile(DEFAULT_ACCOUNT_PROFILE);
     setNeedsAuth(true);
@@ -687,37 +788,101 @@ export default function App() {
     });
   };
 
-  // --- Confirmed Calendar Task Mutations ---
+  // --- Confirmed Calendar Task Mutations (2-Way Google Sheets + Google Calendar) ---
   const requestSaveTask = (
     task: Omit<CalendarTask, 'rowIndex'>,
-    existing?: CalendarTask
+    existing?: CalendarTask,
+    syncToGoogleCalendar = calendarSyncEnabled
   ) => {
     if (!spreadsheetId) return;
+    const willSyncGCal = Boolean(syncToGoogleCalendar && !calendarPermissionNeeded);
+    const isNativeGCalOnly = Boolean(existing && existing.rowIndex === 0 && existing.googleEventId);
+    const targetDesc = isNativeGCalOnly
+      ? `Cập nhật sự kiện trên Google Calendar và lưu liên kết vào tab ${TAB_NAMES.CALENDAR} của "${spreadsheetTitle}".`
+      : existing
+      ? willSyncGCal
+        ? `Cập nhật dòng ${existing.rowIndex} trong tab ${TAB_NAMES.CALENDAR} và đồng bộ lên Google Calendar.`
+        : `Cập nhật dòng ${existing.rowIndex} trong tab ${TAB_NAMES.CALENDAR} của bảng tính "${spreadsheetTitle}".`
+      : willSyncGCal
+      ? `Thêm công việc mới vào tab ${TAB_NAMES.CALENDAR} và tạo sự kiện tương ứng trên Google Calendar.`
+      : `Thêm công việc mới vào tab ${TAB_NAMES.CALENDAR} của bảng tính "${spreadsheetTitle}".`;
+
     setConfirmDialog({
-      title: existing ? 'Cập nhật công việc trên Google Sheet?' : 'Thêm công việc vào Google Sheet?',
-      description: existing
-        ? `Cập nhật dòng ${existing.rowIndex} trong tab ${TAB_NAMES.CALENDAR} của bảng tính "${spreadsheetTitle}".`
-        : `Thêm công việc mới vào tab ${TAB_NAMES.CALENDAR} của bảng tính "${spreadsheetTitle}".`,
+      title: existing
+        ? willSyncGCal
+          ? 'Cập nhật lịch trên Sheet & Google Calendar?'
+          : 'Cập nhật công việc trên Google Sheet?'
+        : willSyncGCal
+        ? 'Lưu lịch vào Sheet & Google Calendar?'
+        : 'Thêm công việc vào Google Sheet?',
+      description: targetDesc,
       confirmLabel: existing ? 'Xác nhận cập nhật' : 'Xác nhận lưu',
       details: [
         `Công việc: ${task.title}`,
         `Thời gian: ${task.date} · ${
           task.allDay ? 'Cả ngày' : `${task.startTime} – ${task.endTime}`
         }`,
+        `Đồng bộ Google Calendar: ${willSyncGCal ? 'Có (Lịch chính)' : 'Không'}`,
       ],
       onConfirm: async () => {
         const activeToken = await ensureActiveToken();
         if (!activeToken) return;
-        if (existing) {
+
+        let resolvedEventId = task.googleEventId ?? existing?.googleEventId;
+        let calendarSyncSkippedByPerm = false;
+
+        if (willSyncGCal) {
+          try {
+            if (resolvedEventId) {
+              const updatedEv = await updateGoogleCalendarEvent(
+                activeToken,
+                resolvedEventId,
+                task
+              );
+              resolvedEventId = updatedEv.id || resolvedEventId;
+            } else {
+              const createdEv = await createGoogleCalendarEvent(activeToken, task);
+              resolvedEventId = createdEv.id;
+            }
+          } catch (err) {
+            if (err instanceof CalendarPermissionError) {
+              setCalendarPermissionNeeded(true);
+              calendarSyncSkippedByPerm = true;
+            } else {
+              throw err;
+            }
+          }
+        }
+
+        const taskToSave: Omit<CalendarTask, 'rowIndex'> = {
+          ...task,
+          googleEventId: resolvedEventId,
+        };
+
+        if (existing && existing.rowIndex > 0) {
           await updateTaskInSheet(activeToken, spreadsheetId, {
-            ...task,
+            ...taskToSave,
             rowIndex: existing.rowIndex,
           });
         } else {
-          await appendTaskToSheet(activeToken, spreadsheetId, task);
+          await appendTaskToSheet(activeToken, spreadsheetId, {
+            ...taskToSave,
+            id: taskToSave.id.startsWith('gcal_') ? createItemId('cv') : taskToSave.id,
+          });
         }
+
         await loadFromSheet(activeToken, spreadsheetId, false);
-        showToast(existing ? 'Đã cập nhật lịch việc lên Google Sheet.' : 'Đã lưu công việc vào Google Sheet.');
+        showToast(
+          calendarSyncSkippedByPerm
+            ? 'Đã lưu vào Sheet (cần cấp quyền Google Calendar để đồng bộ lịch).'
+            : willSyncGCal
+            ? existing
+              ? 'Đã cập nhật lên Sheet & Google Calendar.'
+              : 'Đã lưu vào Sheet & Google Calendar.'
+            : existing
+            ? 'Đã cập nhật lịch việc lên Google Sheet.'
+            : 'Đã lưu công việc vào Google Sheet.'
+        );
       },
     });
   };
@@ -725,9 +890,17 @@ export default function App() {
   const requestToggleTaskComplete = (task: CalendarTask) => {
     if (!spreadsheetId) return;
     const nextDone = !task.completed;
+    const hasSheetRow = task.rowIndex > 0;
+    const hasGCalEvent = Boolean(task.googleEventId && !calendarPermissionNeeded);
+
     setConfirmDialog({
       title: nextDone ? 'Đánh dấu hoàn thành công việc?' : 'Mở lại công việc này?',
-      description: `Cập nhật trạng thái hoàn thành cho dòng ${task.rowIndex} trong tab ${TAB_NAMES.CALENDAR} trên Google Sheet.`,
+      description:
+        hasSheetRow && hasGCalEvent
+          ? `Cập nhật trạng thái hoàn thành cho dòng ${task.rowIndex} trên Google Sheet và sự kiện liên kết trên Google Calendar.`
+          : hasGCalEvent
+          ? 'Cập nhật trạng thái hoàn thành cho sự kiện trên Google Calendar của bạn.'
+          : `Cập nhật trạng thái hoàn thành cho dòng ${task.rowIndex} trong tab ${TAB_NAMES.CALENDAR} trên Google Sheet.`,
       confirmLabel: 'Xác nhận cập nhật',
       details: [
         `Công việc: ${task.title}`,
@@ -736,29 +909,66 @@ export default function App() {
       onConfirm: async () => {
         const activeToken = await ensureActiveToken();
         if (!activeToken) return;
-        await updateTaskInSheet(activeToken, spreadsheetId, {
+
+        const updatedTask: CalendarTask = {
           ...task,
           completed: nextDone,
           updatedAt: new Date().toISOString(),
-        });
+        };
+
+        if (hasGCalEvent && task.googleEventId) {
+          try {
+            await updateGoogleCalendarEvent(activeToken, task.googleEventId, updatedTask);
+          } catch (err) {
+            if (err instanceof CalendarPermissionError) {
+              setCalendarPermissionNeeded(true);
+            } else {
+              throw err;
+            }
+          }
+        }
+
+        if (hasSheetRow) {
+          await updateTaskInSheet(activeToken, spreadsheetId, updatedTask);
+        }
+
         await loadFromSheet(activeToken, spreadsheetId, false);
-        showToast(nextDone ? 'Đã đánh dấu hoàn thành trên Sheet.' : 'Đã mở lại công việc trên Sheet.');
+        showToast(
+          nextDone
+            ? hasGCalEvent
+              ? 'Đã hoàn thành trên Sheet & Google Calendar.'
+              : 'Đã đánh dấu hoàn thành trên Sheet.'
+            : 'Đã mở lại công việc.'
+        );
       },
     });
   };
 
   const requestDeleteTask = (task: CalendarTask) => {
     if (!spreadsheetId) return;
+    const hasSheetRow = task.rowIndex > 0;
+    const hasGCalEvent = Boolean(task.googleEventId && !calendarPermissionNeeded);
     const sheetId = sheetIds.CongViec;
-    if (typeof sheetId !== 'number') {
+
+    if (hasSheetRow && typeof sheetId !== 'number') {
       setSyncError('Không tìm thấy mã trang tính CongViec. Vui lòng nhấn Đồng bộ lại.');
       return;
     }
 
     setConfirmDialog({
-      title: 'Xóa công việc khỏi Google Sheet?',
-      description: `Thao tác này sẽ xóa vĩnh viễn dòng ${task.rowIndex} trong tab ${TAB_NAMES.CALENDAR} và không thể hoàn tác.`,
-      confirmLabel: 'Xóa khỏi Sheet',
+      title:
+        hasSheetRow && hasGCalEvent
+          ? 'Xóa công việc khỏi Sheet & Google Calendar?'
+          : hasGCalEvent
+          ? 'Xóa sự kiện khỏi Google Calendar?'
+          : 'Xóa công việc khỏi Google Sheet?',
+      description:
+        hasSheetRow && hasGCalEvent
+          ? `Thao tác này sẽ xóa vĩnh viễn dòng ${task.rowIndex} trong tab ${TAB_NAMES.CALENDAR} và sự kiện tương ứng trên Google Calendar.`
+          : hasGCalEvent
+          ? 'Thao tác này sẽ xóa vĩnh viễn sự kiện này khỏi lịch Google Calendar chính của bạn.'
+          : `Thao tác này sẽ xóa vĩnh viễn dòng ${task.rowIndex} trong tab ${TAB_NAMES.CALENDAR} và không thể hoàn tác.`,
+      confirmLabel: hasGCalEvent ? 'Xác nhận xóa' : 'Xóa khỏi Sheet',
       variant: 'danger',
       details: [
         `Công việc: ${task.title}`,
@@ -767,9 +977,121 @@ export default function App() {
       onConfirm: async () => {
         const activeToken = await ensureActiveToken();
         if (!activeToken) return;
-        await deleteSheetRow(activeToken, spreadsheetId, sheetId, task.rowIndex);
+
+        if (hasGCalEvent && task.googleEventId) {
+          try {
+            await deleteGoogleCalendarEvent(activeToken, task.googleEventId);
+          } catch (err) {
+            if (err instanceof CalendarPermissionError) {
+              setCalendarPermissionNeeded(true);
+            } else {
+              throw err;
+            }
+          }
+        }
+
+        if (hasSheetRow && typeof sheetId === 'number') {
+          await deleteSheetRow(activeToken, spreadsheetId, sheetId, task.rowIndex);
+        }
+
         await loadFromSheet(activeToken, spreadsheetId, false);
-        showToast('Đã xóa công việc khỏi Google Sheet.');
+        showToast(
+          hasSheetRow && hasGCalEvent
+            ? 'Đã xóa khỏi Sheet & Google Calendar.'
+            : hasGCalEvent
+            ? 'Đã xóa sự kiện khỏi Google Calendar.'
+            : 'Đã xóa công việc khỏi Google Sheet.'
+        );
+      },
+    });
+  };
+
+  const requestTwoWayCalendarSync = async () => {
+    if (!spreadsheetId) return;
+    if (calendarPermissionNeeded) {
+      await handleGrantCalendarPermission();
+      return;
+    }
+    const activeToken = await ensureActiveToken();
+    if (!activeToken) return;
+
+    const latestEvents = await loadGoogleCalendar(activeToken);
+    if (latestEvents === null) return;
+
+    const plan = computeCalendarSyncPlan(tasks, latestEvents);
+    if (plan.totalOperations === 0) {
+      showToast('Lịch trên webapp và Google Calendar đã đồng bộ khớp.');
+      return;
+    }
+
+    const details: string[] = [];
+    if (plan.toPushToGoogle.length > 0) {
+      details.push(`Đẩy lên Google Calendar: ${plan.toPushToGoogle.length} công việc mới`);
+    }
+    if (plan.toPullToSheet.length > 0) {
+      details.push(`Tải từ Google Calendar vào Sheet: ${plan.toPullToSheet.length} sự kiện`);
+    }
+    if (plan.toUpdateInSheet.length > 0) {
+      details.push(`Cập nhật từ Google Calendar → Sheet: ${plan.toUpdateInSheet.length} mục`);
+    }
+    if (plan.toUpdateInGoogle.length > 0) {
+      details.push(`Cập nhật từ Sheet → Google Calendar: ${plan.toUpdateInGoogle.length} mục`);
+    }
+
+    setConfirmDialog({
+      title: `Đồng bộ 2 chiều Google Calendar (${plan.totalOperations} thay đổi)?`,
+      description: `Ứng dụng sẽ đồng bộ các thay đổi mới nhất giữa Google Calendar chính và tab ${TAB_NAMES.CALENDAR} trong "${spreadsheetTitle}".`,
+      confirmLabel: 'Xác nhận đồng bộ',
+      details,
+      onConfirm: async () => {
+        const freshToken = await ensureActiveToken();
+        if (!freshToken) return;
+
+        // 1. Push unlinked Sheet tasks to Google Calendar & write back GoogleEventID
+        for (const sTask of plan.toPushToGoogle) {
+          const created = await createGoogleCalendarEvent(freshToken, sTask);
+          if (sTask.rowIndex > 0) {
+            await updateTaskInSheet(freshToken, spreadsheetId, {
+              ...sTask,
+              googleEventId: created.id,
+              updatedAt: created.updated || new Date().toISOString(),
+            });
+          }
+        }
+
+        // 2. Pull native Google Calendar events into CongViec Sheet
+        for (const gTask of plan.toPullToSheet) {
+          await appendTaskToSheet(freshToken, spreadsheetId, {
+            ...gTask,
+            id: gTask.id.startsWith('gcal_') ? createItemId('cv') : gTask.id,
+            updatedAt: gTask.updatedAt || new Date().toISOString(),
+          });
+        }
+
+        // 3. Update Sheet rows where Google Calendar is newer (or link ID missing)
+        for (const { sheetTask, fromGoogle } of plan.toUpdateInSheet) {
+          await updateTaskInSheet(freshToken, spreadsheetId, {
+            ...sheetTask,
+            title: fromGoogle.title,
+            date: fromGoogle.date,
+            startTime: fromGoogle.startTime,
+            endTime: fromGoogle.endTime,
+            allDay: fromGoogle.allDay,
+            completed: fromGoogle.completed,
+            note: fromGoogle.note || sheetTask.note,
+            color: fromGoogle.color,
+            googleEventId: fromGoogle.googleEventId,
+            updatedAt: fromGoogle.updatedAt || new Date().toISOString(),
+          });
+        }
+
+        // 4. Update Google Calendar events where Sheet row is newer
+        for (const { sheetTask, googleEventId } of plan.toUpdateInGoogle) {
+          await updateGoogleCalendarEvent(freshToken, googleEventId, sheetTask);
+        }
+
+        await loadFromSheet(freshToken, spreadsheetId, false);
+        showToast(`Đã đồng bộ 2 chiều ${plan.totalOperations} mục với Google Calendar.`);
       },
     });
   };
@@ -1148,9 +1470,16 @@ export default function App() {
 
           {activeTab === 'calendar' && (
             <CalendarView
-              tasks={tasks}
+              tasks={mergedCalendarTasks}
               isLoading={isInitialDataLoad}
               defaultViewMode={accountProfile.defaultCalendarView}
+              googleCalendarCount={googleEvents.length}
+              pendingCalendarSyncCount={calendarSyncPlan.totalOperations}
+              isSyncingCalendar={isSyncingCalendar}
+              calendarSyncEnabled={calendarSyncEnabled}
+              calendarPermissionNeeded={calendarPermissionNeeded}
+              onSyncGoogleCalendar={() => void requestTwoWayCalendarSync()}
+              onGrantCalendarPermission={() => void handleGrantCalendarPermission()}
               onSaveTask={requestSaveTask}
               onToggleTaskComplete={requestToggleTaskComplete}
               onDeleteTask={requestDeleteTask}
@@ -1194,6 +1523,14 @@ export default function App() {
                 tasks: tasks.length,
                 goals: goals.length,
               }}
+              googleCalendarCount={googleEvents.length}
+              pendingCalendarSyncCount={calendarSyncPlan.totalOperations}
+              calendarSyncEnabled={calendarSyncEnabled}
+              isSyncingCalendar={isSyncingCalendar}
+              calendarPermissionNeeded={calendarPermissionNeeded}
+              onToggleCalendarSync={handleToggleCalendarSync}
+              onSyncGoogleCalendar={() => void requestTwoWayCalendarSync()}
+              onGrantCalendarPermission={() => void handleGrantCalendarPermission()}
               onToggleAutoSync={setAutoSyncEnabled}
               onSyncNow={async () => {
                 const activeToken = await ensureActiveToken();

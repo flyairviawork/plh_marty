@@ -146,7 +146,7 @@ export async function createAppSpreadsheet(token: string): Promise<SpreadsheetIn
         valueInputOption: 'USER_ENTERED',
         data: [
           { range: `${TAB_NAMES.FINANCE}!A1:H1`, values: [FINANCE_HEADERS] },
-          { range: `${TAB_NAMES.CALENDAR}!A1:K1`, values: [CALENDAR_HEADERS] },
+          { range: `${TAB_NAMES.CALENDAR}!A1:L1`, values: [CALENDAR_HEADERS] },
           { range: `${TAB_NAMES.GOALS}!A1:J1`, values: [GOALS_HEADERS] },
           { range: `${TAB_NAMES.ACCOUNT}!A1:C1`, values: [ACCOUNT_HEADERS] },
         ],
@@ -229,7 +229,7 @@ export async function ensureSpreadsheetTabs(
 
   const requiredTabs = [
     { title: TAB_NAMES.FINANCE, headers: FINANCE_HEADERS, endCol: 'H' },
-    { title: TAB_NAMES.CALENDAR, headers: CALENDAR_HEADERS, endCol: 'K' },
+    { title: TAB_NAMES.CALENDAR, headers: CALENDAR_HEADERS, endCol: 'L' },
     { title: TAB_NAMES.GOALS, headers: GOALS_HEADERS, endCol: 'J' },
     { title: TAB_NAMES.ACCOUNT, headers: ACCOUNT_HEADERS, endCol: 'C' },
   ];
@@ -304,7 +304,7 @@ export async function fetchWorkspaceData(
   const info = await ensureSpreadsheetTabs(token, spreadsheetId);
   const ranges = [
     `${TAB_NAMES.FINANCE}!A1:H2000`,
-    `${TAB_NAMES.CALENDAR}!A1:K2000`,
+    `${TAB_NAMES.CALENDAR}!A1:L2000`,
     `${TAB_NAMES.GOALS}!A1:J1000`,
     `${TAB_NAMES.ACCOUNT}!A1:C100`,
   ];
@@ -322,13 +322,13 @@ export async function fetchWorkspaceData(
   const goalsRows = valueRanges[2]?.values || [];
   const accountRows = valueRanges[3]?.values || [];
 
-  // Ensure headers exist if user cleared row 1 in Sheets
+  // Ensure headers exist if user cleared row 1 in Sheets (or upgrade 11-col CongViec to 12-col with GoogleEventID)
   const headerFixes: Array<{ range: string; values: string[][] }> = [];
   if (financeRows.length === 0) {
     headerFixes.push({ range: `${TAB_NAMES.FINANCE}!A1:H1`, values: [FINANCE_HEADERS] });
   }
-  if (calendarRows.length === 0) {
-    headerFixes.push({ range: `${TAB_NAMES.CALENDAR}!A1:K1`, values: [CALENDAR_HEADERS] });
+  if (calendarRows.length === 0 || (calendarRows[0]?.length ?? 0) < CALENDAR_HEADERS.length) {
+    headerFixes.push({ range: `${TAB_NAMES.CALENDAR}!A1:L1`, values: [CALENDAR_HEADERS] });
   }
   if (goalsRows.length === 0) {
     headerFixes.push({ range: `${TAB_NAMES.GOALS}!A1:J1`, values: [GOALS_HEADERS] });
@@ -422,7 +422,7 @@ export async function appendTaskToSheet(
 ): Promise<void> {
   await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-      `${TAB_NAMES.CALENDAR}!A:K`
+      `${TAB_NAMES.CALENDAR}!A:L`
     )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
     token,
     {
@@ -437,7 +437,7 @@ export async function updateTaskInSheet(
   spreadsheetId: string,
   task: CalendarTask
 ): Promise<void> {
-  const range = `${TAB_NAMES.CALENDAR}!A${task.rowIndex}:K${task.rowIndex}`;
+  const range = `${TAB_NAMES.CALENDAR}!A${task.rowIndex}:L${task.rowIndex}`;
   await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
       range

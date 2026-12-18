@@ -482,6 +482,10 @@ export function AccountView({
             tab ({TAB_NAMES.FINANCE}, {TAB_NAMES.CALENDAR}, {TAB_NAMES.GOALS}, {TAB_NAMES.ACCOUNT}).
           </p>
           <p>
+            <span className="font-semibold text-slate-900">Google Calendar:</span> Xem, tạo, cập
+            nhật và đồng bộ 2 chiều sự kiện trên lịch chính sau khi bạn xác nhận.
+          </p>
+          <p>
             <span className="font-semibold text-slate-900">Google Drive (giới hạn tệp app):</span>{' '}
             Chỉ truy cập bảng tính do ứng dụng này tạo hoặc bạn chọn kết nối.
           </p>

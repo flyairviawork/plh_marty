@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   ArrowLeftRight,
+  CalendarCheck2,
   ExternalLink,
   FileSpreadsheet,
   FolderOpen,
@@ -33,6 +34,14 @@ interface SyncSettingsViewProps {
   isSyncing: boolean;
   autoSyncEnabled: boolean;
   counts: { transactions: number; tasks: number; goals: number };
+  googleCalendarCount: number;
+  pendingCalendarSyncCount: number;
+  calendarSyncEnabled: boolean;
+  isSyncingCalendar: boolean;
+  calendarPermissionNeeded: boolean;
+  onToggleCalendarSync: (enabled: boolean) => void;
+  onSyncGoogleCalendar: () => void;
+  onGrantCalendarPermission: () => void;
   onToggleAutoSync: (enabled: boolean) => void;
   onSyncNow: () => void;
   onConnectDifferentSheet: (newSpreadsheetId: string) => void;
@@ -51,6 +60,14 @@ export function SyncSettingsView({
   isSyncing,
   autoSyncEnabled,
   counts,
+  googleCalendarCount,
+  pendingCalendarSyncCount,
+  calendarSyncEnabled,
+  isSyncingCalendar,
+  calendarPermissionNeeded,
+  onToggleCalendarSync,
+  onSyncGoogleCalendar,
+  onGrantCalendarPermission,
   onToggleAutoSync,
   onSyncNow,
   onConnectDifferentSheet,
@@ -175,6 +192,90 @@ export function SyncSettingsView({
               checked={autoSyncEnabled}
               onChange={(e) => onToggleAutoSync(e.target.checked)}
               aria-label="Bật tự động đồng bộ từ Google Sheet"
+              className="sr-only peer"
+            />
+            <div className="w-9 h-5 bg-slate-200 rounded-full peer peer-checked:bg-blue-700 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-600/40 after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-transform peer-checked:translate-x-4" />
+          </label>
+        </div>
+      </section>
+
+      {/* Google Calendar 2-Way Sync Card */}
+      <section className="rounded-lg sm:rounded-xl bg-white border border-slate-200 p-2.5 sm:p-4 space-y-2">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-start gap-2 min-w-0">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-blue-50 text-blue-700">
+              <CalendarCheck2 className="h-3.5 w-3.5" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="font-display text-xs sm:text-sm font-bold text-slate-900 leading-tight">
+                Đồng bộ 2 chiều Google Calendar
+              </h3>
+              <p className="text-[10px] sm:text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                {calendarPermissionNeeded
+                  ? 'Chưa cấp quyền truy cập Google Calendar cho phiên hiện tại.'
+                  : `${googleCalendarCount} sự kiện trên lịch chính · ${
+                      pendingCalendarSyncCount > 0
+                        ? `${pendingCalendarSyncCount} mục chờ đồng bộ`
+                        : 'Đã đồng bộ khớp'
+                    }`}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {calendarPermissionNeeded ? (
+              <button
+                type="button"
+                onClick={onGrantCalendarPermission}
+                className="min-h-[30px] px-2.5 py-1 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-semibold whitespace-nowrap"
+              >
+                Cấp quyền Google Calendar
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onSyncGoogleCalendar}
+                disabled={isSyncingCalendar}
+                className="min-h-[30px] px-2.5 py-1 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap disabled:opacity-60"
+              >
+                {isSyncingCalendar ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                {pendingCalendarSyncCount > 0
+                  ? `Đồng bộ GCal (${pendingCalendarSyncCount})`
+                  : 'Đồng bộ Google Calendar'}
+              </button>
+            )}
+
+            <a
+              href="https://calendar.google.com/calendar/u/0/r"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[30px] px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-800 inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              Mở Google Calendar
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
+        </div>
+
+        <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2.5">
+          <div>
+            <p className="text-xs font-semibold text-slate-900">
+              Mặc định đồng bộ công việc mới lên Google Calendar
+            </p>
+            <p className="text-[10px] sm:text-[11px] text-slate-500">
+              Khi thêm, sửa hoặc hoàn thành công việc trên app sẽ cập nhật cả Google Calendar và Sheet.
+            </p>
+          </div>
+          <label className="relative inline-flex items-center cursor-pointer shrink-0">
+            <input
+              type="checkbox"
+              checked={calendarSyncEnabled}
+              onChange={(e) => onToggleCalendarSync(e.target.checked)}
+              aria-label="Mặc định đồng bộ công việc mới lên Google Calendar"
               className="sr-only peer"
             />
             <div className="w-9 h-5 bg-slate-200 rounded-full peer peer-checked:bg-blue-700 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-600/40 after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-transform peer-checked:translate-x-4" />

@@ -92,7 +92,7 @@ export function SignedOutLanding({
           {/* Left editorial column */}
           <div className="lg:col-span-7 space-y-2 sm:space-y-3.5">
             <p className="text-[11px] sm:text-xs font-medium text-blue-700">
-              Webapp chạy trực tiếp trên điện thoại · Liên kết Google Drive & Google Sheets
+              Webapp chạy trực tiếp trên điện thoại · Liên kết Google Calendar, Drive & Sheets
             </p>
             <h1 className="font-display text-xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight text-slate-900 leading-[1.15] text-balance">
               Thu chi, lịch việc và mục tiêu đồng bộ hai chiều với Google Sheets
@@ -251,11 +251,11 @@ export function SignedOutLanding({
                   </div>
                   <div>
                     <h3 className="text-xs font-semibold text-slate-900">
-                      Lịch công việc (Ngày · 3N · Tuần · Tháng · Năm ô Tuần)
+                      Lịch công việc đồng bộ 2 chiều Google Calendar
                     </h3>
                     <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
-                      Xem theo Ngày, 3 Ngày, Tuần, Tháng hoặc toàn cảnh Năm bằng 52–53 ô Tuần, đồng
-                      bộ tại tab <span className="font-mono text-slate-800">CongViec</span>.
+                      Xem theo Ngày, 3 Ngày, Tuần, Tháng hoặc Năm (52–53 ô Tuần), đồng bộ trực tiếp
+                      với Google Calendar và tab <span className="font-mono text-slate-800">CongViec</span>.
                     </p>
                   </div>
                 </div>

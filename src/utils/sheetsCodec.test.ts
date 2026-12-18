@@ -85,15 +85,18 @@ test('transactions round-trip and tolerate user-edited rows without IDs', () => 
 
 test('tasks and goals parse and serialize accurately', () => {
   const taskRows = [
-    ['ID', 'TieuDe', 'Ngay', 'GioBatDau', 'GioKetThuc', 'CaNgay', 'MauSac', 'HoanThanh', 'UuTien', 'GhiChu', 'CapNhatLuc'],
-    ['cv_1', 'Họp kế hoạch tuần', '2026-12-17', '9:00', '10:30', 'FALSE', 'emerald', 'Có', 'high', 'Mang báo cáo', ''],
+    ['ID', 'TieuDe', 'Ngay', 'GioBatDau', 'GioKetThuc', 'CaNgay', 'MauSac', 'HoanThanh', 'UuTien', 'GhiChu', 'CapNhatLuc', 'GoogleEventID'],
+    ['cv_1', 'Họp kế hoạch tuần', '2026-12-17', '9:00', '10:30', 'FALSE', 'emerald', 'Có', 'high', 'Mang báo cáo', '', 'gcal_evt_99'],
   ];
   const tasks = parseTasksRows(taskRows, '2026-12-17');
   assert.equal(tasks.length, 1);
   assert.equal(tasks[0].startTime, '09:00');
   assert.equal(tasks[0].completed, true);
   assert.equal(tasks[0].color, 'emerald');
-  assert.equal(serializeTaskRow(tasks[0])[7], 'TRUE');
+  assert.equal(tasks[0].googleEventId, 'gcal_evt_99');
+  const serializedTask = serializeTaskRow(tasks[0]);
+  assert.equal(serializedTask[7], 'TRUE');
+  assert.equal(serializedTask[11], 'gcal_evt_99');
 
   const goalRows = [
     ['ID', 'TieuDe', 'DanhMuc', 'HienTai', 'MucTieu', 'DonVi', 'HanChot', 'TrangThai', 'GhiChu', 'CapNhatLuc'],

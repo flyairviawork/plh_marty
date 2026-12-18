@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CalendarCheck2,
   Check,
   ChevronLeft,
   ChevronRight,
   Clock,
+  ExternalLink,
   Plus,
+  RefreshCw,
   Trash2,
 } from 'lucide-react';
 import type { CalendarTask, CalendarViewMode, TaskColor, TaskPriority } from '../types';
@@ -81,7 +84,18 @@ interface CalendarViewProps {
   tasks: CalendarTask[];
   isLoading: boolean;
   defaultViewMode?: CalendarViewMode;
-  onSaveTask: (task: Omit<CalendarTask, 'rowIndex'>, existing?: CalendarTask) => void;
+  googleCalendarCount: number;
+  pendingCalendarSyncCount: number;
+  isSyncingCalendar: boolean;
+  calendarSyncEnabled: boolean;
+  calendarPermissionNeeded: boolean;
+  onSyncGoogleCalendar: () => void;
+  onGrantCalendarPermission: () => void;
+  onSaveTask: (
+    task: Omit<CalendarTask, 'rowIndex'>,
+    existing?: CalendarTask,
+    syncToGoogleCalendar?: boolean
+  ) => void;
   onToggleTaskComplete: (task: CalendarTask) => void;
   onDeleteTask: (task: CalendarTask) => void;
 }
@@ -90,6 +104,13 @@ export function CalendarView({
   tasks,
   isLoading,
   defaultViewMode,
+  googleCalendarCount,
+  pendingCalendarSyncCount,
+  isSyncingCalendar,
+  calendarSyncEnabled,
+  calendarPermissionNeeded,
+  onSyncGoogleCalendar,
+  onGrantCalendarPermission,
   onSaveTask,
   onToggleTaskComplete,
   onDeleteTask,
@@ -158,6 +179,7 @@ export function CalendarView({
   const [formPriority, setFormPriority] = useState<TaskPriority>('medium');
   const [formCompleted, setFormCompleted] = useState(false);
   const [formNote, setFormNote] = useState('');
+  const [formSyncToGCal, setFormSyncToGCal] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
 
   const visibleDates = useMemo(() => {
@@ -214,6 +236,7 @@ export function CalendarView({
     setFormPriority('medium');
     setFormCompleted(false);
     setFormNote('');
+    setFormSyncToGCal(calendarSyncEnabled && !calendarPermissionNeeded);
     setFormError(null);
     setSheetOpen(true);
   };
@@ -229,6 +252,7 @@ export function CalendarView({
     setFormPriority(task.priority);
     setFormCompleted(task.completed);
     setFormNote(task.note);
+    setFormSyncToGCal(Boolean(task.googleEventId) || (calendarSyncEnabled && !calendarPermissionNeeded));
     setFormError(null);
     setSheetOpen(true);
   };
@@ -256,10 +280,13 @@ export function CalendarView({
       priority: formPriority,
       note: formNote.trim(),
       updatedAt: new Date().toISOString(),
+      googleEventId: editingTask?.googleEventId,
+      googleEventLink: editingTask?.googleEventLink,
+      source: editingTask?.source,
     };
 
     setSheetOpen(false);
-    onSaveTask(payload, editingTask ?? undefined);
+    onSaveTask(payload, editingTask ?? undefined, formSyncToGCal);
   };
 
   const selectedDayTasks = (tasksByDate.get(selectedDate) ?? []).sort((a, b) =>
@@ -353,6 +380,68 @@ export function CalendarView({
             Tạo việc
           </button>
         </div>
+      </div>
+
+      {/* Ultra-dense Google Calendar 2-Way Sync Bar */}
+      <div className="rounded-md bg-white border border-slate-200 px-2 py-1 flex items-center justify-between gap-1.5 text-[10.5px] sm:text-[11px]">
+        {calendarPermissionNeeded ? (
+          <>
+            <span className="text-amber-800 font-medium truncate">
+              Cần cấp quyền Google Calendar để đồng bộ 2 chiều
+            </span>
+            <button
+              type="button"
+              onClick={onGrantCalendarPermission}
+              className="min-h-[24px] px-2 py-0.5 rounded bg-blue-700 hover:bg-blue-800 text-white text-[10.5px] font-semibold whitespace-nowrap shrink-0"
+            >
+              Cấp quyền ngay
+            </button>
+          </>
+        ) : (
+          <>
+            <div className="flex items-center gap-1.5 min-w-0 text-slate-600">
+              <CalendarCheck2 className="h-3.5 w-3.5 text-blue-700 shrink-0" />
+              <span className="font-semibold text-slate-800 truncate">Google Calendar</span>
+              <span className="tabular-nums text-slate-500 whitespace-nowrap">
+                · {googleCalendarCount} sự kiện
+              </span>
+              {pendingCalendarSyncCount > 0 && (
+                <span className="font-semibold text-amber-700 tabular-nums whitespace-nowrap">
+                  · {pendingCalendarSyncCount} chưa khớp
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={onSyncGoogleCalendar}
+                disabled={isSyncingCalendar}
+                className={`min-h-[24px] px-2 py-0.5 rounded text-[10.5px] font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors disabled:opacity-60 ${
+                  pendingCalendarSyncCount > 0
+                    ? 'bg-blue-700 hover:bg-blue-800 text-white'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                }`}
+              >
+                <RefreshCw className={`h-3 w-3 ${isSyncingCalendar ? 'animate-spin' : ''}`} />
+                {isSyncingCalendar
+                  ? 'Đang sync...'
+                  : pendingCalendarSyncCount > 0
+                  ? `Sync (${pendingCalendarSyncCount})`
+                  : 'Sync GCal'}
+              </button>
+              <a
+                href="https://calendar.google.com/calendar/u/0/r"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Mở Google Calendar"
+                className="min-h-[24px] px-1.5 py-0.5 rounded border border-slate-200 bg-white hover:bg-slate-50 text-[10.5px] font-medium text-slate-600 inline-flex items-center gap-0.5 whitespace-nowrap"
+              >
+                <span className="hidden sm:inline">Mở GCal</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Ultra-dense 7-Day Quick Date Strip (for Day & 3-Day modes) */}
@@ -556,6 +645,7 @@ export function CalendarView({
                       </p>
                       <p className="text-[10px] text-slate-500 tabular-nums truncate">
                         {task.allDay ? 'Cả ngày' : `${task.startTime}–${task.endTime}`}
+                        {task.googleEventId ? ' · GCal' : ''}
                         {task.note ? ` · ${task.note}` : ''}
                       </p>
                     </button>
@@ -800,7 +890,7 @@ export function CalendarView({
       <BottomSheet
         open={sheetOpen}
         title={editingTask ? 'Chi tiết công việc' : 'Thêm công việc vào lịch'}
-        subtitle="Đồng bộ trực tiếp vào tab CongViec trên Google Sheets"
+        subtitle="Đồng bộ 2 chiều Google Sheets (CongViec) & Google Calendar"
         onClose={() => setSheetOpen(false)}
       >
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -943,6 +1033,39 @@ export function CalendarView({
             </div>
           )}
 
+          {/* Google Calendar Sync Checkbox & External Link */}
+          <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-3 py-2 flex items-center justify-between gap-3">
+            <label htmlFor="task-sync-gcal" className="text-xs sm:text-sm font-medium text-slate-800 flex items-center gap-1.5">
+              <CalendarCheck2 className="h-4 w-4 text-blue-700 shrink-0" />
+              <span>
+                {editingTask?.googleEventId
+                  ? 'Đang liên kết Google Calendar'
+                  : 'Đồng bộ với Google Calendar'}
+              </span>
+            </label>
+            <div className="flex items-center gap-2 shrink-0">
+              {editingTask?.googleEventLink && (
+                <a
+                  href={editingTask.googleEventLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs font-semibold text-blue-700 hover:underline inline-flex items-center gap-1"
+                >
+                  Mở GCal
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              )}
+              <input
+                id="task-sync-gcal"
+                type="checkbox"
+                checked={formSyncToGCal}
+                disabled={calendarPermissionNeeded}
+                onChange={(e) => setFormSyncToGCal(e.target.checked)}
+                className="h-5 w-5 rounded border-slate-300 text-blue-700 focus:ring-blue-600 disabled:opacity-50"
+              />
+            </div>
+          </div>
+
           <div>
             <label htmlFor="task-note" className="block text-xs font-medium text-slate-700 mb-1.5">
               Ghi chú / Địa điểm
@@ -967,7 +1090,7 @@ export function CalendarView({
                   setSheetOpen(false);
                   onDeleteTask(editingTask);
                 }}
-                className="min-h-[46px] px-4 py-2.5 rounded-xl border border-rose-200 bg-rose-50 text-sm font-semibold text-rose-700 hover:bg-rose-100"
+                className="min-h-[44px] px-4 py-2 rounded-xl border border-rose-200 bg-rose-50 text-sm font-semibold text-rose-700 hover:bg-rose-100"
               >
                 Xóa
               </button>
@@ -975,19 +1098,19 @@ export function CalendarView({
               <div />
             )}
 
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setSheetOpen(false)}
-                className="min-h-[46px] px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
+                className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
               >
                 Hủy
               </button>
               <button
                 type="submit"
-                className="min-h-[46px] px-5 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold"
+                className="min-h-[44px] px-5 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold"
               >
-                {editingTask ? 'Lưu thay đổi' : 'Lưu vào Sheet'}
+                {editingTask ? 'Lưu thay đổi' : formSyncToGCal ? 'Lưu & Sync GCal' : 'Lưu vào Sheet'}
               </button>
             </div>
           </div>

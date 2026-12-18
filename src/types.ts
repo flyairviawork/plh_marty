@@ -15,9 +15,11 @@ export interface Transaction {
 export type TaskColor = 'blue' | 'emerald' | 'amber' | 'rose' | 'violet' | 'slate';
 export type TaskPriority = 'low' | 'medium' | 'high';
 
+export type TaskSource = 'sheet' | 'google_calendar';
+
 export interface CalendarTask {
   id: string;
-  rowIndex: number;
+  rowIndex: number; // 0 when event exists only in Google Calendar (not yet saved to Sheet)
   title: string;
   date: string; // YYYY-MM-DD
   startTime: string; // HH:mm
@@ -28,6 +30,9 @@ export interface CalendarTask {
   priority: TaskPriority;
   note: string;
   updatedAt: string;
+  googleEventId?: string;
+  googleEventLink?: string;
+  source?: TaskSource;
 }
 
 export type GoalStatus = 'active' | 'completed' | 'paused';
