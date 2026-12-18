@@ -4,6 +4,7 @@ import {
   buildGoogleEventPayload,
   type GoogleCalendarEvent,
 } from '../utils/googleCalendarMapper';
+import { formatGoogleApiError } from '../utils/sheetsBatch';
 
 const GCAL_BASE = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
 
@@ -16,56 +17,89 @@ export class CalendarPermissionError extends Error {
   }
 }
 
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
 async function calendarFetch(
   url: string,
   token: string,
-  init?: RequestInit
+  init?: RequestInit,
+  maxRetries = 2
 ): Promise<Response> {
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
-  });
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const res = await fetch(url, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        ...(init?.headers ?? {}),
+      },
+    });
 
-  if (res.status === 401) {
-    throw new AuthExpiredError();
+    if (res.status === 401) {
+      throw new AuthExpiredError();
+    }
+
+    if (res.status === 429) {
+      if (attempt < maxRetries) {
+        await waitMs(1200 * (attempt + 1));
+        continue;
+      }
+      throw new Error(formatGoogleApiError(429, 'Quota exceeded', 'Google Calendar'));
+    }
+
+    if (res.status === 403) {
+      let reason = '';
+      let errorReasonCode = '';
+      try {
+        const errBody = await res.json();
+        reason = errBody?.error?.message || '';
+        errorReasonCode = errBody?.error?.errors?.[0]?.reason || '';
+      } catch {
+        reason = '';
+      }
+      const lower = `${reason} ${errorReasonCode}`.toLowerCase();
+      const isRateLimit =
+        lower.includes('ratelimit') ||
+        lower.includes('rate limit') ||
+        lower.includes('quota');
+      if (isRateLimit) {
+        if (attempt < maxRetries) {
+          await waitMs(1200 * (attempt + 1));
+          continue;
+        }
+        throw new Error(formatGoogleApiError(429, reason, 'Google Calendar'));
+      }
+      if (
+        lower.includes('insufficient') ||
+        lower.includes('scope') ||
+        lower.includes('permission') ||
+        lower.includes('forbidden') ||
+        !reason
+      ) {
+        throw new CalendarPermissionError();
+      }
+      throw new Error(reason);
+    }
+
+    if (!res.ok) {
+      let details = '';
+      try {
+        const errBody = await res.json();
+        details = errBody?.error?.message || '';
+      } catch {
+        details = res.statusText;
+      }
+      throw new Error(formatGoogleApiError(res.status, details, 'Google Calendar'));
+    }
+
+    return res;
   }
 
-  if (res.status === 403) {
-    let reason = '';
-    try {
-      const errBody = await res.json();
-      reason = errBody?.error?.message || '';
-    } catch {
-      reason = '';
-    }
-    if (
-      reason.toLowerCase().includes('insufficient') ||
-      reason.toLowerCase().includes('scope') ||
-      reason.toLowerCase().includes('permission') ||
-      reason.toLowerCase().includes('forbidden') ||
-      !reason
-    ) {
-      throw new CalendarPermissionError();
-    }
-    throw new Error(reason);
-  }
-
-  if (!res.ok) {
-    let details = '';
-    try {
-      const errBody = await res.json();
-      details = errBody?.error?.message || '';
-    } catch {
-      details = res.statusText;
-    }
-    throw new Error(details || `Lỗi kết nối Google Calendar (${res.status})`);
-  }
-
-  return res;
+  throw new Error(formatGoogleApiError(429, 'Quota exceeded', 'Google Calendar'));
 }
 
 /**

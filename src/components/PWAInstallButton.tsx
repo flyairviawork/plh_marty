@@ -3,7 +3,7 @@ import { Download, Smartphone, WifiOff, X } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
-  variant?: 'compact' | 'card';
+  variant?: 'compact' | 'card' | 'sidebar';
 }
 
 export function PWAInstallButton({ variant = 'compact' }: PWAInstallButtonProps) {
@@ -24,21 +24,39 @@ export function PWAInstallButton({ variant = 'compact' }: PWAInstallButtonProps)
 
   return (
     <>
-      {variant === 'card' ? (
+      {variant === 'sidebar' ? (
         <button
           type="button"
           onClick={handleClick}
-          className="w-full min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-sm font-semibold text-slate-800 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
+          className="w-full min-h-[30px] px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 transition-colors inline-flex items-center justify-center gap-1.5 overflow-hidden"
         >
           {isInstallable ? (
             <>
-              <Download className="h-4 w-4 text-blue-700" />
-              Ghim ứng dụng lên màn hình chính
+              <Download className="h-3.5 w-3.5 text-blue-700 shrink-0" />
+              <span className="truncate">Cài ra màn hình chính</span>
             </>
           ) : (
             <>
-              <Smartphone className="h-4 w-4 text-blue-700" />
-              Cách mở như app trên điện thoại (không cần Store)
+              <Smartphone className="h-3.5 w-3.5 text-blue-700 shrink-0" />
+              <span className="truncate">Mở trên điện thoại</span>
+            </>
+          )}
+        </button>
+      ) : variant === 'card' ? (
+        <button
+          type="button"
+          onClick={handleClick}
+          className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs sm:text-sm font-semibold text-slate-800 transition-colors inline-flex items-center justify-center gap-2 text-center leading-snug"
+        >
+          {isInstallable ? (
+            <>
+              <Download className="h-4 w-4 text-blue-700 shrink-0" />
+              <span>Ghim ứng dụng lên màn hình chính</span>
+            </>
+          ) : (
+            <>
+              <Smartphone className="h-4 w-4 text-blue-700 shrink-0" />
+              <span>Cách mở như app trên điện thoại</span>
             </>
           )}
         </button>

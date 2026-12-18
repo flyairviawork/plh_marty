@@ -24,6 +24,11 @@ import {
   serializeTransactionRow,
 } from '../utils/sheetsCodec';
 import { formatIsoDate } from '../utils/domainMath';
+import {
+  buildBatchUpdateTaskRanges,
+  chunkArray,
+  formatGoogleApiError,
+} from '../utils/sheetsBatch';
 
 export const DEFAULT_SPREADSHEET_TITLE = 'Nhịp Sống - Quản Lý Cá Nhân';
 
@@ -34,32 +39,52 @@ export class AuthExpiredError extends Error {
   }
 }
 
-async function googleFetch(url: string, token: string, init?: RequestInit): Promise<Response> {
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
   });
+}
 
-  if (res.status === 401) {
-    throw new AuthExpiredError();
-  }
+async function googleFetch(
+  url: string,
+  token: string,
+  init?: RequestInit,
+  maxRetries = 2
+): Promise<Response> {
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const res = await fetch(url, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        ...(init?.headers ?? {}),
+      },
+    });
 
-  if (!res.ok) {
-    let details = '';
-    try {
-      const errBody = await res.json();
-      details = errBody?.error?.message || '';
-    } catch {
-      details = res.statusText;
+    if (res.status === 401) {
+      throw new AuthExpiredError();
     }
-    throw new Error(details || `Lỗi kết nối Google API (${res.status})`);
+
+    if (res.status === 429 && attempt < maxRetries) {
+      await waitMs(1500 * (attempt + 1));
+      continue;
+    }
+
+    if (!res.ok) {
+      let details = '';
+      try {
+        const errBody = await res.json();
+        details = errBody?.error?.message || '';
+      } catch {
+        details = res.statusText;
+      }
+      throw new Error(formatGoogleApiError(res.status, details, 'Google Sheets'));
+    }
+
+    return res;
   }
 
-  return res;
+  throw new Error(formatGoogleApiError(429, 'Quota exceeded', 'Google Sheets'));
 }
 
 /**
@@ -303,8 +328,8 @@ export async function fetchWorkspaceData(
 ): Promise<WorkspaceData> {
   const info = await ensureSpreadsheetTabs(token, spreadsheetId);
   const ranges = [
-    `${TAB_NAMES.FINANCE}!A1:H2000`,
-    `${TAB_NAMES.CALENDAR}!A1:L2000`,
+    `${TAB_NAMES.FINANCE}!A1:H5000`,
+    `${TAB_NAMES.CALENDAR}!A1:L5000`,
     `${TAB_NAMES.GOALS}!A1:J1000`,
     `${TAB_NAMES.ACCOUNT}!A1:C100`,
   ];
@@ -448,6 +473,57 @@ export async function updateTaskInSheet(
       body: JSON.stringify({ values: [serializeTaskRow(task)] }),
     }
   );
+}
+
+/**
+ * Appends many tasks to CongViec in batched append calls (up to 500 rows per single Sheets write request),
+ * preventing HTTP 429 "Write requests per minute per user" quota errors during bulk Calendar sync.
+ */
+export async function appendTasksBatchToSheet(
+  token: string,
+  spreadsheetId: string,
+  tasks: Array<Omit<CalendarTask, 'rowIndex'>>
+): Promise<void> {
+  if (tasks.length === 0) return;
+  const chunks = chunkArray(tasks, 500);
+  for (const chunk of chunks) {
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+        `${TAB_NAMES.CALENDAR}!A:L`
+      )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+      token,
+      {
+        method: 'POST',
+        body: JSON.stringify({ values: chunk.map(serializeTaskRow) }),
+      }
+    );
+  }
+}
+
+/**
+ * Updates many existing CongViec rows in batched values:batchUpdate calls (up to 200 rows per single write request).
+ */
+export async function updateTasksBatchInSheet(
+  token: string,
+  spreadsheetId: string,
+  tasks: CalendarTask[]
+): Promise<void> {
+  const dataEntries = buildBatchUpdateTaskRanges(tasks);
+  if (dataEntries.length === 0) return;
+  const chunks = chunkArray(dataEntries, 200);
+  for (const chunk of chunks) {
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`,
+      token,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          valueInputOption: 'USER_ENTERED',
+          data: chunk,
+        }),
+      }
+    );
+  }
 }
 
 export async function appendGoalToSheet(

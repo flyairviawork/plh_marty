@@ -32,6 +32,7 @@ import {
   DEFAULT_SPREADSHEET_TITLE,
   appendGoalToSheet,
   appendTaskToSheet,
+  appendTasksBatchToSheet,
   appendTransactionToSheet,
   createAppSpreadsheet,
   deleteSheetRow,
@@ -42,6 +43,7 @@ import {
   saveAccountProfileToSheet,
   updateGoalInSheet,
   updateTaskInSheet,
+  updateTasksBatchInSheet,
   updateTransactionInSheet,
 } from './services/sheetsApi';
 import {
@@ -1047,30 +1049,57 @@ export default function App() {
         const freshToken = await ensureActiveToken();
         if (!freshToken) return;
 
-        // 1. Push unlinked Sheet tasks to Google Calendar & write back GoogleEventID
-        for (const sTask of plan.toPushToGoogle) {
-          const created = await createGoogleCalendarEvent(freshToken, sTask);
-          if (sTask.rowIndex > 0) {
-            await updateTaskInSheet(freshToken, spreadsheetId, {
-              ...sTask,
-              googleEventId: created.id,
-              updatedAt: created.updated || new Date().toISOString(),
-            });
+        const pauseIfMany = (index: number, total: number) =>
+          total > 10 && index > 0
+            ? new Promise<void>((resolve) => window.setTimeout(resolve, 120))
+            : Promise.resolve();
+
+        const sheetRowsToBatchUpdate: CalendarTask[] = [];
+
+        // 1. Push unlinked Sheet tasks to Google Calendar & collect GoogleEventIDs for 1 batched Sheet update
+        let pushFailed = false;
+        try {
+          for (let i = 0; i < plan.toPushToGoogle.length; i++) {
+            await pauseIfMany(i, plan.toPushToGoogle.length);
+            const sTask = plan.toPushToGoogle[i];
+            const created = await createGoogleCalendarEvent(freshToken, sTask);
+            if (sTask.rowIndex > 1) {
+              sheetRowsToBatchUpdate.push({
+                ...sTask,
+                googleEventId: created.id,
+                updatedAt: created.updated || new Date().toISOString(),
+              });
+            }
+          }
+        } catch (err) {
+          pushFailed = true;
+          throw err;
+        } finally {
+          // If a later Google Calendar call hits a transient error, still save already-created IDs in 1 batch
+          if (pushFailed && sheetRowsToBatchUpdate.length > 0) {
+            try {
+              await updateTasksBatchInSheet(freshToken, spreadsheetId, sheetRowsToBatchUpdate);
+            } catch {
+              // Preserve the original Calendar error
+            }
           }
         }
 
-        // 2. Pull native Google Calendar events into CongViec Sheet
-        for (const gTask of plan.toPullToSheet) {
-          await appendTaskToSheet(freshToken, spreadsheetId, {
-            ...gTask,
-            id: gTask.id.startsWith('gcal_') ? createItemId('cv') : gTask.id,
-            updatedAt: gTask.updatedAt || new Date().toISOString(),
-          });
+        // 2. Pull all native Google Calendar events into CongViec Sheet in ONE batched append request (avoids 60 writes/min quota)
+        if (plan.toPullToSheet.length > 0) {
+          const rowsToAppend: Array<Omit<CalendarTask, 'rowIndex'>> = plan.toPullToSheet.map(
+            (gTask) => ({
+              ...gTask,
+              id: gTask.id.startsWith('gcal_') ? createItemId('cv') : gTask.id,
+              updatedAt: gTask.updatedAt || new Date().toISOString(),
+            })
+          );
+          await appendTasksBatchToSheet(freshToken, spreadsheetId, rowsToAppend);
         }
 
-        // 3. Update Sheet rows where Google Calendar is newer (or link ID missing)
+        // 3. Batch-update all Sheet rows where Google Calendar is newer (plus any newly linked GoogleEventIDs)
         for (const { sheetTask, fromGoogle } of plan.toUpdateInSheet) {
-          await updateTaskInSheet(freshToken, spreadsheetId, {
+          sheetRowsToBatchUpdate.push({
             ...sheetTask,
             title: fromGoogle.title,
             date: fromGoogle.date,
@@ -1084,9 +1113,14 @@ export default function App() {
             updatedAt: fromGoogle.updatedAt || new Date().toISOString(),
           });
         }
+        if (sheetRowsToBatchUpdate.length > 0) {
+          await updateTasksBatchInSheet(freshToken, spreadsheetId, sheetRowsToBatchUpdate);
+        }
 
         // 4. Update Google Calendar events where Sheet row is newer
-        for (const { sheetTask, googleEventId } of plan.toUpdateInGoogle) {
+        for (let i = 0; i < plan.toUpdateInGoogle.length; i++) {
+          await pauseIfMany(i, plan.toUpdateInGoogle.length);
+          const { sheetTask, googleEventId } = plan.toUpdateInGoogle[i];
           await updateGoogleCalendarEvent(freshToken, googleEventId, sheetTask);
         }
 
@@ -1373,7 +1407,7 @@ export default function App() {
             </div>
           )}
 
-          <PWAInstallButton variant="card" />
+          <PWAInstallButton variant="sidebar" />
 
           <p className="text-[10px] text-slate-400 text-center truncate px-1">
             {accountProfile.displayName || user.displayName || user.email}
