@@ -422,6 +422,30 @@ export async function appendTransactionToSheet(
   );
 }
 
+/**
+ * Appends multiple transactions to ThuChi in batched append calls (up to 500 rows per write request).
+ */
+export async function appendTransactionsBatchToSheet(
+  token: string,
+  spreadsheetId: string,
+  transactions: Array<Omit<Transaction, 'rowIndex'>>
+): Promise<void> {
+  if (transactions.length === 0) return;
+  const chunks = chunkArray(transactions, 500);
+  for (const chunk of chunks) {
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+        `${TAB_NAMES.FINANCE}!A:H`
+      )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+      token,
+      {
+        method: 'POST',
+        body: JSON.stringify({ values: chunk.map(serializeTransactionRow) }),
+      }
+    );
+  }
+}
+
 export async function updateTransactionInSheet(
   token: string,
   spreadsheetId: string,

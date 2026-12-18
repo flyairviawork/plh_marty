@@ -34,6 +34,7 @@ import {
   appendTaskToSheet,
   appendTasksBatchToSheet,
   appendTransactionToSheet,
+  appendTransactionsBatchToSheet,
   createAppSpreadsheet,
   deleteSheetRow,
   ensureSpreadsheetTabs,
@@ -786,6 +787,33 @@ export default function App() {
         await deleteSheetRow(activeToken, spreadsheetId, sheetId, tx.rowIndex);
         await loadFromSheet(activeToken, spreadsheetId, false);
         showToast('Đã xóa giao dịch khỏi Google Sheet.');
+      },
+    });
+  };
+
+  const requestImportTransactions = (items: Array<Omit<Transaction, 'rowIndex'>>) => {
+    if (!spreadsheetId || items.length === 0) return;
+    let totalIncome = 0;
+    let totalExpense = 0;
+    for (const item of items) {
+      if (item.type === 'income') totalIncome += item.amount;
+      else totalExpense += item.amount;
+    }
+
+    setConfirmDialog({
+      title: `Nhập ${items.length} khoản thu chi vào Google Sheet?`,
+      description: `Ứng dụng sẽ thêm ${items.length} dòng mới vào tab ${TAB_NAMES.FINANCE} trong bảng tính "${spreadsheetTitle}" trong một lượt ghi an toàn.`,
+      confirmLabel: `Xác nhận nhập (${items.length})`,
+      details: [
+        `Tổng số dòng hợp lệ: ${items.length} giao dịch`,
+        `Tổng thu: +${formatVnd(totalIncome)} · Tổng chi: -${formatVnd(totalExpense)}`,
+      ],
+      onConfirm: async () => {
+        const activeToken = await ensureActiveToken();
+        if (!activeToken) return;
+        await appendTransactionsBatchToSheet(activeToken, spreadsheetId, items);
+        await loadFromSheet(activeToken, spreadsheetId, false);
+        showToast(`Đã nhập ${items.length} khoản thu chi vào Google Sheet.`);
       },
     });
   };
@@ -1562,6 +1590,7 @@ export default function App() {
               useManualEssentialMonthly={accountProfile.useManualEssentialMonthly ?? false}
               onSaveEmergencyFundSettings={requestSaveEmergencyFundSettings}
               onSaveTransaction={requestSaveTransaction}
+              onImportTransactions={requestImportTransactions}
               onDeleteTransaction={requestDeleteTransaction}
             />
           )}

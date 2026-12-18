@@ -1,15 +1,18 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
   ChevronLeft,
   ChevronRight,
+  Download,
+  FileSpreadsheet,
   Pencil,
   Plus,
   Search,
   Shield,
   SlidersHorizontal,
   Trash2,
+  Upload,
   Wallet,
 } from 'lucide-react';
 import type { Transaction, TransactionType } from '../types';
@@ -28,6 +31,14 @@ import {
   isEmergencyFundCategory,
   shiftMonthKey,
 } from '../utils/domainMath';
+import {
+  buildExportFilename,
+  buildTransactionsCsv,
+  buildTransactionsJson,
+  buildTransactionsTemplateCsv,
+  parseTransactionsCsv,
+  type ParsedCsvImportResult,
+} from '../utils/financeCsv';
 import { DEFAULT_WALLETS, createItemId } from '../utils/sheetsCodec';
 import { BottomSheet } from './BottomSheet';
 
@@ -93,7 +104,20 @@ interface FinanceViewProps {
   useManualEssentialMonthly?: boolean;
   onSaveEmergencyFundSettings?: (settings: EmergencyFundSettings) => void;
   onSaveTransaction: (tx: Omit<Transaction, 'rowIndex'>, existing?: Transaction) => void;
+  onImportTransactions?: (txs: Array<Omit<Transaction, 'rowIndex'>>) => void;
   onDeleteTransaction: (tx: Transaction) => void;
+}
+
+function triggerFileDownload(content: string, filename: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function FinanceView({
@@ -107,6 +131,7 @@ export function FinanceView({
   useManualEssentialMonthly = false,
   onSaveEmergencyFundSettings,
   onSaveTransaction,
+  onImportTransactions,
   onDeleteTransaction,
 }: FinanceViewProps) {
   const walletOptions = useMemo(
@@ -173,6 +198,16 @@ export function FinanceView({
   const [manualEssentialInput, setManualEssentialInput] = useState('');
   const [fundFormError, setFundFormError] = useState<string | null>(null);
 
+  // Bottom sheet state (Export / Import Transactions)
+  const [transferSheetOpen, setTransferSheetOpen] = useState(false);
+  const [transferTab, setTransferTab] = useState<'export' | 'import'>('export');
+  const [exportScope, setExportScope] = useState<'month' | 'filtered' | 'all'>('month');
+  const [transferNotice, setTransferNotice] = useState<string | null>(null);
+  const [importFilename, setImportFilename] = useState<string | null>(null);
+  const [importPreview, setImportPreview] = useState<ParsedCsvImportResult | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
   const summary = useMemo(
     () => computeMonthlyFinanceSummary(transactions, monthKey),
     [transactions, monthKey]
@@ -189,10 +224,16 @@ export function FinanceView({
     [transactions, activeEmergencySettings]
   );
 
+  const monthTransactions = useMemo(
+    () => transactions.filter((t) => getMonthKey(t.date) === monthKey),
+    [transactions, monthKey]
+  );
+
+  const hasActiveFilter = typeFilter !== 'all' || searchQuery.trim().length > 0;
+
   const filteredTransactions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return transactions
-      .filter((t) => getMonthKey(t.date) === monthKey)
+    return monthTransactions
       .filter((t) => (typeFilter === 'all' ? true : t.type === typeFilter))
       .filter((t) =>
         q
@@ -202,7 +243,96 @@ export function FinanceView({
           : true
       )
       .sort((a, b) => b.date.localeCompare(a.date) || b.rowIndex - a.rowIndex);
-  }, [transactions, monthKey, typeFilter, searchQuery]);
+  }, [monthTransactions, typeFilter, searchQuery]);
+
+  const exportTransactions = useMemo(() => {
+    if (exportScope === 'all') return transactions;
+    if (exportScope === 'filtered' && hasActiveFilter) return filteredTransactions;
+    return monthTransactions;
+  }, [exportScope, transactions, filteredTransactions, monthTransactions, hasActiveFilter]);
+
+  const exportTotals = useMemo(() => {
+    let income = 0;
+    let expense = 0;
+    for (const tx of exportTransactions) {
+      if (tx.type === 'income') income += tx.amount;
+      else expense += tx.amount;
+    }
+    return { income, expense, net: income - expense };
+  }, [exportTransactions]);
+
+  const openTransferSheet = (tab: 'export' | 'import' = 'export') => {
+    setTransferTab(tab);
+    setExportScope(hasActiveFilter ? 'filtered' : 'month');
+    setTransferNotice(null);
+    setImportError(null);
+    setTransferSheetOpen(true);
+  };
+
+  const handleDownloadCsv = () => {
+    if (exportTransactions.length === 0) {
+      setTransferNotice('Không có giao dịch nào trong phạm vi đã chọn để tải xuống.');
+      return;
+    }
+    const effectiveScope =
+      exportScope === 'filtered' && !hasActiveFilter ? 'month' : exportScope;
+    const filename = buildExportFilename(effectiveScope, monthKey, todayIso, 'csv');
+    const csv = buildTransactionsCsv(exportTransactions);
+    triggerFileDownload(csv, filename, 'text/csv;charset=utf-8;');
+    setTransferNotice(`Đã tải xuống ${exportTransactions.length} giao dịch (${filename}).`);
+  };
+
+  const handleDownloadJson = () => {
+    if (exportTransactions.length === 0) {
+      setTransferNotice('Không có giao dịch nào trong phạm vi đã chọn để tải xuống.');
+      return;
+    }
+    const effectiveScope =
+      exportScope === 'filtered' && !hasActiveFilter ? 'month' : exportScope;
+    const filename = buildExportFilename(effectiveScope, monthKey, todayIso, 'json');
+    const json = buildTransactionsJson(exportTransactions, {
+      scope: effectiveScope === 'all' ? 'all' : `${effectiveScope}:${monthKey}`,
+    });
+    triggerFileDownload(json, filename, 'application/json;charset=utf-8;');
+    setTransferNotice(`Đã tải bản sao lưu ${exportTransactions.length} giao dịch (${filename}).`);
+  };
+
+  const handleDownloadTemplateCsv = () => {
+    const csv = buildTransactionsTemplateCsv(todayIso);
+    triggerFileDownload(csv, 'mau-thu-chi.csv', 'text/csv;charset=utf-8;');
+    setTransferNotice('Đã tải file mẫu mau-thu-chi.csv.');
+  };
+
+  const handleImportFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImportError(null);
+    setTransferNotice(null);
+    try {
+      const text = await file.text();
+      const parsed = parseTransactionsCsv(text, todayIso, walletOptions[0]);
+      setImportFilename(file.name);
+      setImportPreview(parsed);
+      if (parsed.transactions.length === 0) {
+        setImportError(
+          'Không tìm thấy dòng thu chi hợp lệ. Hãy kiểm tra file có cột "Số tiền" (hoặc tải file mẫu CSV).'
+        );
+      }
+    } catch {
+      setImportError('Không thể đọc file vừa chọn. Vui lòng thử lại với file .csv.');
+      setImportPreview(null);
+    }
+  };
+
+  const handleConfirmImport = () => {
+    if (!importPreview || importPreview.transactions.length === 0 || !onImportTransactions) return;
+    const toImport = importPreview.transactions;
+    setTransferSheetOpen(false);
+    setImportPreview(null);
+    setImportFilename(null);
+    onImportTransactions(toImport);
+  };
 
   const groupedByDate = useMemo(() => {
     const groups = new Map<string, Transaction[]>();
@@ -411,14 +541,26 @@ export function FinanceView({
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => openCreateSheet('expense')}
-          className="min-h-[28px] sm:min-h-[30px] px-2.5 py-1 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-[11px] sm:text-xs font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          Ghi thu chi
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => openTransferSheet('export')}
+            aria-label="Tải xuống hoặc nhập khoản thu chi"
+            className="min-h-[28px] sm:min-h-[30px] px-2 sm:px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] sm:text-xs font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+          >
+            <Download className="h-3.5 w-3.5 text-blue-700" />
+            <span>Tải về</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openCreateSheet('expense')}
+            className="min-h-[28px] sm:min-h-[30px] px-2.5 py-1 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-[11px] sm:text-xs font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Ghi thu chi
+          </button>
+        </div>
       </div>
 
       {/* Ultra-dense 3-column Single-Row Summary Strip */}
@@ -1186,6 +1328,262 @@ export function FinanceView({
             </div>
           </div>
         </form>
+      </BottomSheet>
+      {/* Export / Import Transactions Bottom Sheet */}
+      <BottomSheet
+        open={transferSheetOpen}
+        title="Tải xuống & Nhập khoản thu chi"
+        subtitle="Xuất file Excel/CSV chuẩn tiếng Việt hoặc nhập hàng loạt vào Google Sheets"
+        onClose={() => setTransferSheetOpen(false)}
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
+            <button
+              type="button"
+              onClick={() => {
+                setTransferTab('export');
+                setTransferNotice(null);
+              }}
+              className={`min-h-[38px] rounded-lg text-xs sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-1.5 ${
+                transferTab === 'export'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Download className="h-3.5 w-3.5" />
+              Tải xuống
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTransferTab('import');
+                setTransferNotice(null);
+              }}
+              className={`min-h-[38px] rounded-lg text-xs sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-1.5 ${
+                transferTab === 'import'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Upload className="h-3.5 w-3.5" />
+              Tải lên CSV
+            </button>
+          </div>
+
+          {transferTab === 'export' ? (
+            <div className="space-y-3.5">
+              <div>
+                <p className="text-xs font-semibold text-slate-800 mb-1.5">Chọn phạm vi dữ liệu</p>
+                <div className="grid grid-cols-1 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setExportScope('month')}
+                    className={`w-full text-left px-3 py-2 rounded-xl border text-xs transition-colors flex items-center justify-between gap-2 ${
+                      exportScope === 'month' || (exportScope === 'filtered' && !hasActiveFilter)
+                        ? 'border-blue-600 bg-blue-50/70 text-blue-950 font-semibold'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span>Tháng đang xem ({monthLabel})</span>
+                    <span className="tabular-nums text-[11px] opacity-80">
+                      {monthTransactions.length} khoản
+                    </span>
+                  </button>
+
+                  {hasActiveFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setExportScope('filtered')}
+                      className={`w-full text-left px-3 py-2 rounded-xl border text-xs transition-colors flex items-center justify-between gap-2 ${
+                        exportScope === 'filtered'
+                          ? 'border-blue-600 bg-blue-50/70 text-blue-950 font-semibold'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span>Theo bộ lọc / tìm kiếm hiện tại</span>
+                      <span className="tabular-nums text-[11px] opacity-80">
+                        {filteredTransactions.length} khoản
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setExportScope('all')}
+                    className={`w-full text-left px-3 py-2 rounded-xl border text-xs transition-colors flex items-center justify-between gap-2 ${
+                      exportScope === 'all'
+                        ? 'border-blue-600 bg-blue-50/70 text-blue-950 font-semibold'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span>Tất cả các tháng (toàn bộ lịch sử)</span>
+                    <span className="tabular-nums text-[11px] opacity-80">
+                      {transactions.length} khoản
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3 grid grid-cols-3 gap-2 text-center">
+                <div>
+                  <p className="text-[10px] text-slate-500">Tổng thu</p>
+                  <p className="text-xs font-bold text-emerald-700 tabular-nums mt-0.5 truncate">
+                    +{formatVnd(exportTotals.income)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10px] text-slate-500">Tổng chi</p>
+                  <p className="text-xs font-bold text-rose-700 tabular-nums mt-0.5 truncate">
+                    -{formatVnd(exportTotals.expense)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10px] text-slate-500">Số dư</p>
+                  <p className="text-xs font-bold text-slate-900 tabular-nums mt-0.5 truncate">
+                    {exportTotals.net >= 0 ? '+' : ''}
+                    {formatVnd(exportTotals.net)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadCsv}
+                  disabled={exportTransactions.length === 0}
+                  className="min-h-[44px] px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  <FileSpreadsheet className="h-4 w-4" />
+                  Tải Excel / CSV (.csv)
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadJson}
+                  disabled={exportTransactions.length === 0}
+                  className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  <Download className="h-4 w-4 text-slate-600" />
+                  Sao lưu JSON (.json)
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                File CSV dùng mã hóa UTF-8 BOM, mở trực tiếp trên Microsoft Excel và Google Sheets
+                không bị lỗi font tiếng Việt.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3.5">
+              <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3 space-y-2 text-xs text-slate-600">
+                <p className="leading-relaxed">
+                  Chọn file <strong className="text-slate-900">.csv</strong> (file đã xuất từ ứng
+                  dụng hoặc file Excel có cột: <em>Ngày, Loại, Danh mục, Số tiền, Ghi chú, Phương
+                  thức</em>) để nhập hàng loạt vào tab <code>ThuChi</code>.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleDownloadTemplateCsv}
+                  className="min-h-[30px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-blue-700 inline-flex items-center gap-1 transition-colors"
+                >
+                  <Download className="h-3 w-3" />
+                  Tải file mẫu CSV
+                </button>
+              </div>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".csv,text/csv"
+                onChange={(e) => void handleImportFileSelected(e)}
+                className="sr-only"
+                aria-label="Chọn file CSV thu chi để tải lên"
+              />
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full min-h-[76px] rounded-xl border-2 border-dashed border-slate-300 hover:border-blue-500 bg-white hover:bg-blue-50/40 px-4 py-3 flex flex-col items-center justify-center gap-1 text-center transition-colors"
+              >
+                <Upload className="h-5 w-5 text-blue-700" />
+                <span className="text-xs sm:text-sm font-semibold text-slate-900">
+                  {importFilename ? `Đã chọn: ${importFilename}` : 'Chọn file CSV từ máy'}
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  Hỗ trợ dấu phẩy (,) hoặc chấm phẩy (;) từ Excel
+                </span>
+              </button>
+
+              {importError && <p className="text-xs text-rose-600">{importError}</p>}
+
+              {importPreview && importPreview.transactions.length > 0 && (
+                <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-slate-900">
+                      Hợp lệ: {importPreview.transactions.length} giao dịch
+                    </span>
+                    {importPreview.skippedCount > 0 && (
+                      <span className="text-[11px] text-amber-700">
+                        Bỏ qua {importPreview.skippedCount} dòng rỗng/lỗi
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-600 tabular-nums">
+                    Thu:{' '}
+                    <strong className="text-emerald-700">
+                      +{formatVnd(importPreview.totalIncome)}
+                    </strong>{' '}
+                    · Chi:{' '}
+                    <strong className="text-rose-700">
+                      -{formatVnd(importPreview.totalExpense)}
+                    </strong>
+                  </p>
+                  <ul className="divide-y divide-slate-100 border-t border-slate-100 pt-1.5 max-h-36 overflow-y-auto">
+                    {importPreview.transactions.slice(0, 5).map((item) => (
+                      <li
+                        key={item.id}
+                        className="py-1 flex items-center justify-between gap-2 text-[11px]"
+                      >
+                        <span className="truncate text-slate-700">
+                          {item.date} · {item.category}
+                          {item.note ? ` (${item.note})` : ''}
+                        </span>
+                        <span
+                          className={`font-semibold tabular-nums whitespace-nowrap ${
+                            item.type === 'income' ? 'text-emerald-700' : 'text-rose-700'
+                          }`}
+                        >
+                          {item.type === 'income' ? '+' : '-'}
+                          {formatVnd(item.amount)}
+                        </span>
+                      </li>
+                    ))}
+                    {importPreview.transactions.length > 5 && (
+                      <li className="pt-1 text-[10.5px] text-slate-500 text-center">
+                        … và {importPreview.transactions.length - 5} giao dịch khác
+                      </li>
+                    )}
+                  </ul>
+                  <button
+                    type="button"
+                    onClick={handleConfirmImport}
+                    disabled={!onImportTransactions}
+                    className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-semibold transition-colors disabled:opacity-50"
+                  >
+                    Nhập {importPreview.transactions.length} giao dịch vào Sheet
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {transferNotice && (
+            <p
+              role="status"
+              className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs font-medium text-emerald-800"
+            >
+              {transferNotice}
+            </p>
+          )}
+        </div>
       </BottomSheet>
     </div>
   );
