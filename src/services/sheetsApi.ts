@@ -768,3 +768,52 @@ export async function recordDebtRepaymentInSheet(
   }
 }
 
+/**
+ * Appends multiple goals to MucTieu in batched append calls (up to 500 rows per write request).
+ */
+export async function appendGoalsBatchToSheet(
+  token: string,
+  spreadsheetId: string,
+  goals: Array<Omit<PersonalGoal, 'rowIndex'>>
+): Promise<void> {
+  if (goals.length === 0) return;
+  const chunks = chunkArray(goals, 500);
+  for (const chunk of chunks) {
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+        `${TAB_NAMES.GOALS}!A:J`
+      )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+      token,
+      {
+        method: 'POST',
+        body: JSON.stringify({ values: chunk.map(serializeGoalRow) }),
+      }
+    );
+  }
+}
+
+/**
+ * Appends multiple loan records to VayNo in batched append calls (up to 500 rows per write request).
+ */
+export async function appendDebtsBatchToSheet(
+  token: string,
+  spreadsheetId: string,
+  debts: Array<Omit<DebtRecord, 'rowIndex'>>
+): Promise<void> {
+  if (debts.length === 0) return;
+  const chunks = chunkArray(debts, 500);
+  for (const chunk of chunks) {
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+        `${TAB_NAMES.DEBTS}!A:J`
+      )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+      token,
+      {
+        method: 'POST',
+        body: JSON.stringify({ values: chunk.map(serializeDebtRow) }),
+      }
+    );
+  }
+}
+
+

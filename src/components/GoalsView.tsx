@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react';
-import { CheckCircle2, Pencil, Plus, Target, Trash2 } from 'lucide-react';
+import { CheckCircle2, Pencil, Plus, Target, Trash2, Upload } from 'lucide-react';
 import type { GoalStatus, PersonalGoal } from '../types';
 import { computeGoalProgress, formatIsoDate } from '../utils/domainMath';
 import { createItemId } from '../utils/sheetsCodec';
+import { buildGoalsCsv, buildGoalsTemplateCsv, parseGoalsCsv } from '../utils/workspaceCsv';
 import { BottomSheet } from './BottomSheet';
+import { CsvTransferSheet } from './CsvTransferSheet';
 
 const GOAL_CATEGORIES = ['Tài chính', 'Công việc', 'Sức khỏe', 'Học tập', 'Gia đình', 'Cá nhân'];
 
@@ -11,6 +13,7 @@ interface GoalsViewProps {
   goals: PersonalGoal[];
   isLoading: boolean;
   onSaveGoal: (goal: Omit<PersonalGoal, 'rowIndex'>, existing?: PersonalGoal) => void;
+  onImportGoals?: (goals: Array<Omit<PersonalGoal, 'rowIndex'>>) => void;
   onQuickIncrementGoal: (goal: PersonalGoal, delta: number) => void;
   onDeleteGoal: (goal: PersonalGoal) => void;
 }
@@ -19,11 +22,13 @@ export function GoalsView({
   goals,
   isLoading,
   onSaveGoal,
+  onImportGoals,
   onQuickIncrementGoal,
   onDeleteGoal,
 }: GoalsViewProps) {
   const todayIso = formatIsoDate(new Date());
   const [statusFilter, setStatusFilter] = useState<'all' | GoalStatus>('all');
+  const [csvSheetOpen, setCsvSheetOpen] = useState(false);
 
   const [sheetOpen, setSheetOpen] = useState(false);
   const [editingGoal, setEditingGoal] = useState<PersonalGoal | null>(null);
@@ -179,14 +184,26 @@ export function GoalsView({
           ))}
         </div>
 
-        <button
-          type="button"
-          onClick={openCreateSheet}
-          className="min-h-[28px] sm:min-h-[30px] px-2.5 py-1 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-[11px] sm:text-xs font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          Thêm mục tiêu
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+          <button
+            type="button"
+            onClick={() => setCsvSheetOpen(true)}
+            aria-label="Tải danh sách mục tiêu lên từ file CSV"
+            className="min-h-[28px] sm:min-h-[30px] px-2 sm:px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] sm:text-xs font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+          >
+            <Upload className="h-3.5 w-3.5 text-blue-700" />
+            Tải lên
+          </button>
+
+          <button
+            type="button"
+            onClick={openCreateSheet}
+            className="min-h-[28px] sm:min-h-[30px] px-2.5 py-1 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-[11px] sm:text-xs font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Thêm mục tiêu
+          </button>
+        </div>
       </div>
 
       {/* Ultra-dense Goals Grid */}
@@ -557,6 +574,39 @@ export function GoalsView({
           </div>
         </form>
       </BottomSheet>
+
+      <CsvTransferSheet<Omit<PersonalGoal, 'rowIndex'>>
+        open={csvSheetOpen}
+        initialTab="import"
+        title="Tải dữ liệu Mục tiêu cá nhân"
+        subtitle="Tải file CSV danh sách mục tiêu lên tab MucTieu hoặc xuất bản sao lưu."
+        itemLabel="mục tiêu"
+        sheetTabName="MucTieu"
+        requiredColumnsHint="Tiêu đề, Danh mục, Hiện tại, Mục tiêu, Đơn vị"
+        exportCount={goals.length}
+        exportFilename={`muc-tieu-${todayIso}.csv`}
+        templateFilename="mau-muc-tieu.csv"
+        buildExportCsv={() => buildGoalsCsv(goals)}
+        buildTemplateCsv={() => buildGoalsTemplateCsv(todayIso)}
+        parseCsvText={(raw) => {
+          const { items, skippedCount } = parseGoalsCsv(raw, todayIso);
+          return {
+            items,
+            skippedCount,
+            summaryText:
+              items.length > 0
+                ? `Sẵn sàng thêm ${items.length} mục tiêu vào tab MucTieu`
+                : undefined,
+            previewRows: items.map((g) => ({
+              primary: g.title,
+              secondary: `${g.category}${g.deadline ? ` · Hạn ${g.deadline}` : ''}`,
+              badge: `${g.currentValue}/${g.targetValue} ${g.unit}`,
+            })),
+          };
+        }}
+        onConfirmImport={(items) => onImportGoals?.(items)}
+        onClose={() => setCsvSheetOpen(false)}
+      />
     </div>
   );
 }

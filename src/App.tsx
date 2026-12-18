@@ -33,7 +33,9 @@ import {
   AuthExpiredError,
   DEFAULT_SPREADSHEET_TITLE,
   appendDebtToSheet,
+  appendDebtsBatchToSheet,
   appendGoalToSheet,
+  appendGoalsBatchToSheet,
   appendTaskToSheet,
   appendTasksBatchToSheet,
   appendTransactionToSheet,
@@ -983,6 +985,78 @@ export default function App() {
     });
   };
 
+  const requestImportDebts = (items: Array<Omit<DebtRecord, 'rowIndex'>>) => {
+    if (!spreadsheetId || items.length === 0) return;
+    const totalPrincipal = items.reduce((acc, d) => acc + d.tongVay, 0);
+    const totalRemaining = items.reduce((acc, d) => acc + d.conLai, 0);
+
+    setConfirmDialog({
+      title: `Tải ${items.length} khoản vay lên Google Sheet?`,
+      description: `Ứng dụng sẽ thêm ${items.length} dòng mới vào tab ${TAB_NAMES.DEBTS} trong bảng tính "${spreadsheetTitle}" trong một lượt ghi an toàn.`,
+      confirmLabel: `Xác nhận tải lên (${items.length})`,
+      details: [
+        `Tổng số dòng hợp lệ: ${items.length} khoản vay`,
+        `Tổng nợ gốc: ${formatVnd(totalPrincipal)} · Còn lại: ${formatVnd(totalRemaining)}`,
+      ],
+      onConfirm: async () => {
+        const activeToken = await ensureActiveToken();
+        if (!activeToken) return;
+        await ensureSpreadsheetTabs(activeToken, spreadsheetId);
+        await appendDebtsBatchToSheet(activeToken, spreadsheetId, items);
+        await loadFromSheet(activeToken, spreadsheetId, false);
+        showToast(`Đã tải ${items.length} khoản vay lên Google Sheet.`);
+      },
+    });
+  };
+
+  const requestImportTasks = (items: Array<Omit<CalendarTask, 'rowIndex'>>) => {
+    if (!spreadsheetId || items.length === 0) return;
+    const dates = items.map((t) => t.date).sort();
+    const dateRange =
+      dates.length > 1 && dates[0] !== dates[dates.length - 1]
+        ? `${dates[0]} → ${dates[dates.length - 1]}`
+        : dates[0] || '';
+
+    setConfirmDialog({
+      title: `Tải ${items.length} công việc lên Google Sheet?`,
+      description: `Ứng dụng sẽ thêm ${items.length} dòng mới vào tab ${TAB_NAMES.CALENDAR} trong bảng tính "${spreadsheetTitle}" trong một lượt ghi an toàn.`,
+      confirmLabel: `Xác nhận tải lên (${items.length})`,
+      details: [
+        `Tổng số dòng hợp lệ: ${items.length} công việc`,
+        dateRange ? `Khoảng thời gian: ${dateRange}` : 'Đồng bộ trực tiếp vào tab CongViec',
+      ],
+      onConfirm: async () => {
+        const activeToken = await ensureActiveToken();
+        if (!activeToken) return;
+        await appendTasksBatchToSheet(activeToken, spreadsheetId, items);
+        await loadFromSheet(activeToken, spreadsheetId, false);
+        showToast(`Đã tải ${items.length} công việc lên Google Sheet.`);
+      },
+    });
+  };
+
+  const requestImportGoals = (items: Array<Omit<PersonalGoal, 'rowIndex'>>) => {
+    if (!spreadsheetId || items.length === 0) return;
+    const activeCount = items.filter((g) => g.status === 'active').length;
+
+    setConfirmDialog({
+      title: `Tải ${items.length} mục tiêu lên Google Sheet?`,
+      description: `Ứng dụng sẽ thêm ${items.length} dòng mới vào tab ${TAB_NAMES.GOALS} trong bảng tính "${spreadsheetTitle}" trong một lượt ghi an toàn.`,
+      confirmLabel: `Xác nhận tải lên (${items.length})`,
+      details: [
+        `Tổng số dòng hợp lệ: ${items.length} mục tiêu`,
+        `Đang thực hiện: ${activeCount} · Khác: ${items.length - activeCount}`,
+      ],
+      onConfirm: async () => {
+        const activeToken = await ensureActiveToken();
+        if (!activeToken) return;
+        await appendGoalsBatchToSheet(activeToken, spreadsheetId, items);
+        await loadFromSheet(activeToken, spreadsheetId, false);
+        showToast(`Đã tải ${items.length} mục tiêu lên Google Sheet.`);
+      },
+    });
+  };
+
   // --- Confirmed Calendar Task Mutations (2-Way Google Sheets + Google Calendar) ---
   const requestSaveTask = (
     task: Omit<CalendarTask, 'rowIndex'>,
@@ -1738,6 +1812,7 @@ export default function App() {
               onSyncGoogleCalendar={() => void requestTwoWayCalendarSync()}
               onGrantCalendarPermission={() => void handleGrantCalendarPermission()}
               onSaveTask={requestSaveTask}
+              onImportTasks={requestImportTasks}
               onToggleTaskComplete={requestToggleTaskComplete}
               onDeleteTask={requestDeleteTask}
             />
@@ -1762,6 +1837,7 @@ export default function App() {
               onDeleteTransaction={requestDeleteTransaction}
               onInitAndSyncSheets={() => void handleInitAndSyncSheets()}
               onSaveDebt={requestSaveDebt}
+              onImportDebts={requestImportDebts}
               onDeleteDebt={requestDeleteDebt}
               onRecordRepayment={requestRecordDebtRepayment}
             />
@@ -1772,6 +1848,7 @@ export default function App() {
               goals={goals}
               isLoading={isInitialDataLoad}
               onSaveGoal={requestSaveGoal}
+              onImportGoals={requestImportGoals}
               onQuickIncrementGoal={requestQuickIncrementGoal}
               onDeleteGoal={requestDeleteGoal}
             />

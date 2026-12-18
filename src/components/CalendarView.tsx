@@ -9,6 +9,7 @@ import {
   Plus,
   RefreshCw,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import type { CalendarTask, CalendarViewMode, TaskColor, TaskPriority } from '../types';
 import {
@@ -21,7 +22,9 @@ import {
   parseIsoDate,
 } from '../utils/domainMath';
 import { createItemId } from '../utils/sheetsCodec';
+import { buildTasksCsv, buildTasksTemplateCsv, parseTasksCsv } from '../utils/workspaceCsv';
 import { BottomSheet } from './BottomSheet';
+import { CsvTransferSheet } from './CsvTransferSheet';
 import { YearWeeksView } from './YearWeeksView';
 
 const HOUR_START = 6;
@@ -96,6 +99,7 @@ interface CalendarViewProps {
     existing?: CalendarTask,
     syncToGoogleCalendar?: boolean
   ) => void;
+  onImportTasks?: (tasks: Array<Omit<CalendarTask, 'rowIndex'>>) => void;
   onToggleTaskComplete: (task: CalendarTask) => void;
   onDeleteTask: (task: CalendarTask) => void;
 }
@@ -112,11 +116,13 @@ export function CalendarView({
   onSyncGoogleCalendar,
   onGrantCalendarPermission,
   onSaveTask,
+  onImportTasks,
   onToggleTaskComplete,
   onDeleteTask,
 }: CalendarViewProps) {
   const todayIso = formatIsoDate(new Date());
   const [selectedDate, setSelectedDate] = useState(todayIso);
+  const [csvSheetOpen, setCsvSheetOpen] = useState(false);
   const [viewMode, setViewMode] = useState<CalendarViewMode>(
     () =>
       defaultViewMode ??
@@ -334,14 +340,26 @@ export function CalendarView({
             </h2>
           </div>
 
-          <button
-            type="button"
-            onClick={() => openCreateTask(selectedDate, 9)}
-            className="sm:hidden min-h-[28px] px-2 py-0.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Tạo việc
-          </button>
+          <div className="sm:hidden flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setCsvSheetOpen(true)}
+              aria-label="Tải danh sách công việc lên từ file CSV"
+              className="min-h-[28px] px-2 py-0.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+            >
+              <Upload className="h-3.5 w-3.5 text-blue-700" />
+              Tải lên
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openCreateTask(selectedDate, 9)}
+              className="min-h-[28px] px-2 py-0.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Tạo việc
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5 w-full sm:w-auto justify-between sm:justify-end">
@@ -370,6 +388,16 @@ export function CalendarView({
               </button>
             ))}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setCsvSheetOpen(true)}
+            aria-label="Tải danh sách công việc lên từ file CSV"
+            className="hidden sm:inline-flex min-h-[30px] px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors items-center gap-1 whitespace-nowrap shrink-0"
+          >
+            <Upload className="h-3.5 w-3.5 text-blue-700" />
+            Tải lên
+          </button>
 
           <button
             type="button"
@@ -1116,6 +1144,42 @@ export function CalendarView({
           </div>
         </form>
       </BottomSheet>
+
+      <CsvTransferSheet<Omit<CalendarTask, 'rowIndex'>>
+        open={csvSheetOpen}
+        initialTab="import"
+        title="Tải dữ liệu Lịch công việc"
+        subtitle="Tải file CSV danh sách công việc lên tab CongViec hoặc xuất bản sao lưu."
+        itemLabel="công việc"
+        sheetTabName="CongViec"
+        requiredColumnsHint="Tiêu đề, Ngày, Giờ bắt đầu, Giờ kết thúc"
+        exportCount={tasks.length}
+        exportFilename={`lich-viec-${todayIso}.csv`}
+        templateFilename="mau-lich-viec.csv"
+        buildExportCsv={() => buildTasksCsv(tasks)}
+        buildTemplateCsv={() => buildTasksTemplateCsv(todayIso)}
+        parseCsvText={(raw) => {
+          const { items, skippedCount } = parseTasksCsv(raw, selectedDate || todayIso);
+          const allDayCount = items.filter((t) => t.allDay).length;
+          return {
+            items,
+            skippedCount,
+            summaryText:
+              items.length > 0
+                ? `${items.length} công việc${allDayCount > 0 ? ` (${allDayCount} sự kiện cả ngày)` : ''}`
+                : undefined,
+            previewRows: items.map((t) => ({
+              primary: t.title,
+              secondary: `${t.date} · ${t.allDay ? 'Cả ngày' : `${t.startTime}–${t.endTime}`}${
+                t.note ? ` · ${t.note}` : ''
+              }`,
+              badge: t.priority === 'high' ? 'Cao' : t.priority === 'low' ? 'Thấp' : 'TB',
+            })),
+          };
+        }}
+        onConfirmImport={(items) => onImportTasks?.(items)}
+        onClose={() => setCsvSheetOpen(false)}
+      />
     </div>
   );
 }

@@ -114,6 +114,7 @@ interface FinanceViewProps {
   onDeleteTransaction: (tx: Transaction) => void;
   onInitAndSyncSheets?: () => void;
   onSaveDebt?: (debt: Omit<DebtRecord, 'rowIndex'>, existing?: DebtRecord) => void;
+  onImportDebts?: (debts: Array<Omit<DebtRecord, 'rowIndex'>>) => void;
   onDeleteDebt?: (debt: DebtRecord) => void;
   onRecordRepayment?: (payload: RecordRepaymentPayload) => void;
 }
@@ -148,6 +149,7 @@ export function FinanceView({
   onDeleteTransaction,
   onInitAndSyncSheets,
   onSaveDebt,
+  onImportDebts,
   onDeleteDebt,
   onRecordRepayment,
 }: FinanceViewProps) {
@@ -674,11 +676,21 @@ export function FinanceView({
         </div>
 
         {viewMode !== 'debt' && (
-          <div className="flex items-center gap-1.5 ml-auto">
+          <div className="flex items-center gap-1.5 ml-auto flex-wrap">
+            <button
+              type="button"
+              onClick={() => openTransferSheet('import')}
+              aria-label="Tải dữ liệu thu chi lên từ file CSV"
+              className="min-h-[28px] sm:min-h-[30px] px-2 sm:px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] sm:text-xs font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <Upload className="h-3.5 w-3.5 text-blue-700" />
+              <span>Tải lên</span>
+            </button>
+
             <button
               type="button"
               onClick={() => openTransferSheet('export')}
-              aria-label="Tải xuống hoặc nhập khoản thu chi"
+              aria-label="Tải xuống dữ liệu thu chi"
               className="min-h-[28px] sm:min-h-[30px] px-2 sm:px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] sm:text-xs font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5 text-blue-700" />
@@ -706,6 +718,7 @@ export function FinanceView({
           isSyncing={isSyncing}
           onInitAndSyncSheets={() => onInitAndSyncSheets?.()}
           onSaveDebt={(debt, existing) => onSaveDebt?.(debt, existing)}
+          onImportDebts={onImportDebts}
           onDeleteDebt={(debt) => onDeleteDebt?.(debt)}
           onRecordRepayment={(payload) => onRecordRepayment?.(payload)}
         />

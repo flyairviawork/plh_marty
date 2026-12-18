@@ -9,6 +9,7 @@ import {
   Plus,
   RefreshCw,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import type { DebtRecord, DebtRepayment } from '../types';
 import { formatIsoDate, formatVnd } from '../utils/domainMath';
@@ -22,7 +23,9 @@ import {
   suggestDebtExpenseCategory,
 } from '../utils/debtMath';
 import { DEFAULT_WALLETS, createItemId } from '../utils/sheetsCodec';
+import { buildDebtsCsv, buildDebtsTemplateCsv, parseDebtsCsv } from '../utils/workspaceCsv';
 import { BottomSheet } from './BottomSheet';
+import { CsvTransferSheet } from './CsvTransferSheet';
 
 export interface RecordRepaymentPayload {
   debt: DebtRecord;
@@ -42,6 +45,7 @@ interface DebtLedgerViewProps {
   isSyncing: boolean;
   onInitAndSyncSheets: () => void;
   onSaveDebt: (debt: Omit<DebtRecord, 'rowIndex'>, existing?: DebtRecord) => void;
+  onImportDebts?: (debts: Array<Omit<DebtRecord, 'rowIndex'>>) => void;
   onDeleteDebt: (debt: DebtRecord) => void;
   onRecordRepayment: (payload: RecordRepaymentPayload) => void;
 }
@@ -71,6 +75,7 @@ export function DebtLedgerView({
   isSyncing,
   onInitAndSyncSheets,
   onSaveDebt,
+  onImportDebts,
   onDeleteDebt,
   onRecordRepayment,
 }: DebtLedgerViewProps) {
@@ -84,6 +89,7 @@ export function DebtLedgerView({
   }, [wallets]);
 
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'settled'>('all');
+  const [csvSheetOpen, setCsvSheetOpen] = useState(false);
 
   // Add / Edit Loan modal state
   const [loanSheetOpen, setLoanSheetOpen] = useState(false);
@@ -351,6 +357,16 @@ export function DebtLedgerView({
         </div>
 
         <div className="flex items-center gap-1.5 ml-auto flex-wrap">
+          <button
+            type="button"
+            onClick={() => setCsvSheetOpen(true)}
+            aria-label="Tải danh sách khoản vay lên từ file CSV"
+            className="min-h-[28px] sm:min-h-[30px] px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] sm:text-xs font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+          >
+            <Upload className="h-3.5 w-3.5 text-blue-700" />
+            <span>Tải lên</span>
+          </button>
+
           <button
             type="button"
             onClick={onInitAndSyncSheets}
@@ -1058,6 +1074,41 @@ export function DebtLedgerView({
           </div>
         )}
       </BottomSheet>
+
+      <CsvTransferSheet<Omit<DebtRecord, 'rowIndex'>>
+        open={csvSheetOpen}
+        initialTab="import"
+        title="Tải dữ liệu Sổ Vay Nợ"
+        subtitle="Tải file CSV danh sách khoản vay lên tab VayNo hoặc xuất bản sao lưu."
+        itemLabel="khoản vay"
+        sheetTabName="VayNo"
+        requiredColumnsHint="Tên khoản vay, Chủ nợ, Tổng vay"
+        exportCount={debts.length}
+        exportFilename={`so-vay-no-${todayIso}.csv`}
+        templateFilename="mau-vay-no.csv"
+        buildExportCsv={() => buildDebtsCsv(debts)}
+        buildTemplateCsv={() => buildDebtsTemplateCsv(todayIso)}
+        parseCsvText={(raw) => {
+          const { items, skippedCount } = parseDebtsCsv(raw, todayIso);
+          const totalPrincipal = items.reduce((acc, d) => acc + d.tongVay, 0);
+          const totalRemaining = items.reduce((acc, d) => acc + d.conLai, 0);
+          return {
+            items,
+            skippedCount,
+            summaryText:
+              items.length > 0
+                ? `Tổng nợ gốc: ${formatVnd(totalPrincipal)} · Còn lại: ${formatVnd(totalRemaining)}`
+                : undefined,
+            previewRows: items.map((d) => ({
+              primary: d.tenKhoanVay,
+              secondary: `${d.chuNo} · Vay ${d.ngayVay} · ${d.trangThai}`,
+              badge: formatVnd(d.tongVay),
+            })),
+          };
+        }}
+        onConfirmImport={(items) => onImportDebts?.(items)}
+        onClose={() => setCsvSheetOpen(false)}
+      />
     </div>
   );
 }
