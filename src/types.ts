@@ -59,6 +59,9 @@ export interface AccountProfile {
   wallets: string[];
   motto: string;
   updatedAt: string;
+  emergencyFundInitialBalance?: number;
+  manualEssentialMonthly?: number;
+  useManualEssentialMonthly?: boolean;
 }
 
 export interface SheetIdsMap {

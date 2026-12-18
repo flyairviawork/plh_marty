@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  EMERGENCY_FUND_CATEGORY,
+  computeEmergencyFundRunway,
   computeGoalProgress,
   computeMonthlyFinanceSummary,
   getMonthGridDates,
@@ -203,5 +205,90 @@ test('summarizeYearWeeks aggregates tasks into weeks and detects current week', 
   const w1 = overview.weeks[0];
   assert.equal(w1.totalTasks, 1);
   assert.equal(w1.isPastWeek, true);
+});
+
+test('computeMonthlyFinanceSummary separates Trích quỹ dự phòng from living expense breakdown', () => {
+  const base: Omit<Transaction, 'id' | 'rowIndex' | 'category' | 'amount'> = {
+    date: '2026-12-15',
+    type: 'expense',
+    note: '',
+    paymentMethod: 'Chuyển khoản',
+    updatedAt: '',
+  };
+
+  const txs: Transaction[] = [
+    { ...base, id: '1', rowIndex: 2, category: 'Ăn uống', amount: 4_000_000 },
+    { ...base, id: '2', rowIndex: 3, category: 'Trả nợ nhà', amount: 6_000_000 },
+    { ...base, id: '3', rowIndex: 4, category: EMERGENCY_FUND_CATEGORY, amount: 5_000_000 },
+  ];
+
+  const summary = computeMonthlyFinanceSummary(txs, '2026-12');
+  assert.equal(summary.totalExpense, 15_000_000);
+  assert.equal(summary.livingExpense, 10_000_000);
+  assert.equal(summary.emergencyFundContribution, 5_000_000);
+  assert.equal(summary.livingExpenseCategories.length, 2);
+  assert.equal(summary.livingExpenseCategories[0].category, 'Trả nợ nhà');
+  assert.equal(summary.livingExpenseCategories[0].percentage, 60);
+  assert.equal(summary.livingExpenseCategories[1].category, 'Ăn uống');
+  assert.equal(summary.livingExpenseCategories[1].percentage, 40);
+});
+
+test('computeEmergencyFundRunway calculates multi-month essential average, thresholds, and manual override', () => {
+  const mk = (id: string, date: string, category: string, amount: number): Transaction => ({
+    id,
+    rowIndex: 2,
+    date,
+    type: 'expense',
+    category,
+    amount,
+    note: '',
+    paymentMethod: 'Chuyển khoản',
+    updatedAt: '',
+  });
+
+  const txs: Transaction[] = [
+    // Month 1 (Nov): essential = 10M + 5M = 15M; non-essential Hưởng thụ (3M) excluded
+    mk('1', '2026-11-05', 'Trả nợ nhà', 10_000_000),
+    mk('2', '2026-11-12', 'Ăn uống', 5_000_000),
+    mk('3', '2026-11-15', 'Hưởng thụ', 3_000_000),
+    mk('4', '2026-11-20', EMERGENCY_FUND_CATEGORY, 10_000_000),
+    // Month 2 (Dec): essential = 10M + 2M + 3M (legacy alias) = 15M; Học tập excluded
+    mk('5', '2026-12-05', 'Trả nợ nhà', 10_000_000),
+    mk('6', '2026-12-08', 'Con nhỏ', 2_000_000),
+    mk('7', '2026-12-09', 'Nhà ở & Điện nước', 3_000_000),
+    mk('8', '2026-12-10', 'Học tập', 4_000_000),
+    mk('9', '2026-12-18', EMERGENCY_FUND_CATEGORY, 12_500_000),
+  ];
+
+  // Auto avg essential = (15M + 15M) / 2 = 15M/month
+  // Contributions = 22.5M + initial 30M = 52.5M -> 52.5 / 15 = 3.5 months (warning)
+  const warning = computeEmergencyFundRunway(txs, { initialBalance: 30_000_000 });
+  assert.equal(warning.contributedTotal, 22_500_000);
+  assert.equal(warning.currentBalance, 52_500_000);
+  assert.equal(warning.essentialMonthsCount, 2);
+  assert.equal(warning.autoMonthlyEssential, 15_000_000);
+  assert.equal(warning.runwayMonths, 3.5);
+  assert.equal(warning.status, 'warning');
+
+  // Danger (< 3 months): initial 0 -> 22.5 / 15 = 1.5 months
+  const danger = computeEmergencyFundRunway(txs, { initialBalance: 0 });
+  assert.equal(danger.runwayMonths, 1.5);
+  assert.equal(danger.status, 'danger');
+
+  // Safe (>= 6 months): initial 70M -> 92.5 / 15 = 6.2 months
+  const safe = computeEmergencyFundRunway(txs, { initialBalance: 70_000_000 });
+  assert.equal(safe.runwayMonths, 6.2);
+  assert.equal(safe.status, 'safe');
+  assert.equal(safe.progressPercent, 100);
+
+  // Manual essential override: 10M/month -> 52.5 / 10 = 5.3 months
+  const manual = computeEmergencyFundRunway(txs, {
+    initialBalance: 30_000_000,
+    manualEssentialMonthly: 10_000_000,
+    useManualEssentialMonthly: true,
+  });
+  assert.equal(manual.isUsingManualEssential, true);
+  assert.equal(manual.effectiveMonthlyEssential, 10_000_000);
+  assert.equal(manual.runwayMonths, 5.3);
 });
 

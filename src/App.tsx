@@ -71,7 +71,7 @@ import {
 } from './utils/workspaceCache';
 import { SignedOutLanding } from './components/SignedOutLanding';
 import { SheetSetupScreen } from './components/SheetSetupScreen';
-import { FinanceView } from './components/FinanceView';
+import { FinanceView, type EmergencyFundSettings } from './components/FinanceView';
 import { CalendarView } from './components/CalendarView';
 import { GoalsView } from './components/GoalsView';
 import { SyncSettingsView } from './components/SyncSettingsView';
@@ -1248,6 +1248,36 @@ export default function App() {
     });
   };
 
+  const requestSaveEmergencyFundSettings = (settings: EmergencyFundSettings) => {
+    if (!spreadsheetId) return;
+    const nextProfile: AccountProfile = {
+      ...accountProfile,
+      emergencyFundInitialBalance: settings.emergencyFundInitialBalance,
+      manualEssentialMonthly: settings.manualEssentialMonthly,
+      useManualEssentialMonthly: settings.useManualEssentialMonthly,
+      updatedAt: new Date().toISOString(),
+    };
+
+    setConfirmDialog({
+      title: 'Lưu cài đặt Quỹ dự phòng lên Google Sheet?',
+      description: `Cập nhật số dư gốc Quỹ dự phòng và mức chi thiết yếu vào tab ${TAB_NAMES.ACCOUNT} của bảng tính "${spreadsheetTitle}".`,
+      confirmLabel: 'Xác nhận lưu',
+      details: [
+        `Số dư gốc ban đầu: ${formatVnd(settings.emergencyFundInitialBalance)}`,
+        settings.useManualEssentialMonthly && settings.manualEssentialMonthly > 0
+          ? `Chi thiết yếu/tháng (nhập tay): ${formatVnd(settings.manualEssentialMonthly)}`
+          : 'Chi thiết yếu/tháng: Tự động tính trung bình 7 danh mục bắt buộc',
+      ],
+      onConfirm: async () => {
+        const activeToken = await ensureActiveToken();
+        if (!activeToken) return;
+        await saveAccountProfileToSheet(activeToken, spreadsheetId, nextProfile);
+        await loadFromSheet(activeToken, spreadsheetId, false);
+        showToast('Đã lưu Quỹ dự phòng lên Google Sheet.');
+      },
+    });
+  };
+
   // --- Render Gates ---
   if (isCheckingAuth) {
     return (
@@ -1524,8 +1554,13 @@ export default function App() {
             <FinanceView
               transactions={transactions}
               isLoading={isInitialDataLoad}
+              userEmail={user.email || undefined}
               monthlyBudget={accountProfile.monthlyBudget}
               wallets={accountProfile.wallets}
+              emergencyFundInitialBalance={accountProfile.emergencyFundInitialBalance ?? 0}
+              manualEssentialMonthly={accountProfile.manualEssentialMonthly ?? 0}
+              useManualEssentialMonthly={accountProfile.useManualEssentialMonthly ?? false}
+              onSaveEmergencyFundSettings={requestSaveEmergencyFundSettings}
               onSaveTransaction={requestSaveTransaction}
               onDeleteTransaction={requestDeleteTransaction}
             />

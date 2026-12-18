@@ -68,6 +68,9 @@ export const DEFAULT_ACCOUNT_PROFILE: AccountProfile = {
   wallets: DEFAULT_WALLETS,
   motto: '',
   updatedAt: '',
+  emergencyFundInitialBalance: 0,
+  manualEssentialMonthly: 0,
+  useManualEssentialMonthly: false,
 };
 
 const VALID_COLORS: TaskColor[] = ['blue', 'emerald', 'amber', 'rose', 'violet', 'slate'];
@@ -413,6 +416,15 @@ export function parseAccountProfileRows(rows: string[][]): AccountProfile {
       case 'motto':
         profile.motto = val;
         break;
+      case 'emergencyFundInitialBalance':
+        profile.emergencyFundInitialBalance = Math.max(0, parseSheetNumber(val));
+        break;
+      case 'manualEssentialMonthly':
+        profile.manualEssentialMonthly = Math.max(0, parseSheetNumber(val));
+        break;
+      case 'useManualEssentialMonthly':
+        profile.useManualEssentialMonthly = parseSheetBoolean(val);
+        break;
       default:
         break;
     }
@@ -425,6 +437,9 @@ export function serializeAccountProfileRows(profile: AccountProfile): string[][]
   const ts = profile.updatedAt || new Date().toISOString();
   const safeWallets =
     profile.wallets.length > 0 ? profile.wallets.join(', ') : DEFAULT_WALLETS.join(', ');
+  const initialFund = Math.max(0, Math.round(profile.emergencyFundInitialBalance ?? 0));
+  const manualEssential = Math.max(0, Math.round(profile.manualEssentialMonthly ?? 0));
+  const useManualEssential = Boolean(profile.useManualEssentialMonthly);
 
   return [
     ACCOUNT_HEADERS,
@@ -434,5 +449,8 @@ export function serializeAccountProfileRows(profile: AccountProfile): string[][]
     ['defaultCalendarView', profile.defaultCalendarView, ts],
     ['wallets', safeWallets, ts],
     ['motto', profile.motto.trim(), ts],
+    ['emergencyFundInitialBalance', String(initialFund), ts],
+    ['manualEssentialMonthly', String(manualEssential), ts],
+    ['useManualEssentialMonthly', useManualEssential ? 'TRUE' : 'FALSE', ts],
   ];
 }

@@ -110,7 +110,7 @@ test('tasks and goals parse and serialize accurately', () => {
   assert.equal(serializeGoalRow(goals[0])[3], 40);
 });
 
-test('account profile round-trips wallets, budget, and default views cleanly', () => {
+test('account profile round-trips wallets, budget, emergency fund settings, and default views cleanly', () => {
   const rows = serializeAccountProfileRows({
     displayName: 'PLH-Marty',
     monthlyBudget: 15000000,
@@ -119,6 +119,9 @@ test('account profile round-trips wallets, budget, and default views cleanly', (
     wallets: ['Vietcombank', 'Tiền mặt', 'MoMo'],
     motto: 'Kỷ luật tạo nên tự do',
     updatedAt: '2026-12-17T08:55:00Z',
+    emergencyFundInitialBalance: 45000000,
+    manualEssentialMonthly: 18000000,
+    useManualEssentialMonthly: true,
   });
 
   const parsed = parseAccountProfileRows(rows);
@@ -128,6 +131,9 @@ test('account profile round-trips wallets, budget, and default views cleanly', (
   assert.equal(parsed.defaultCalendarView, 'week');
   assert.deepEqual(parsed.wallets, ['Vietcombank', 'Tiền mặt', 'MoMo']);
   assert.equal(parsed.motto, 'Kỷ luật tạo nên tự do');
+  assert.equal(parsed.emergencyFundInitialBalance, 45000000);
+  assert.equal(parsed.manualEssentialMonthly, 18000000);
+  assert.equal(parsed.useManualEssentialMonthly, true);
 
   const yearRows = serializeAccountProfileRows({
     ...parsed,

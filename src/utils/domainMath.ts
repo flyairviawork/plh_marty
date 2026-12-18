@@ -33,6 +33,66 @@ export function formatVnd(amount: number): string {
   return `${new Intl.NumberFormat('vi-VN').format(rounded)} ₫`;
 }
 
+export const EMERGENCY_FUND_CATEGORY = 'Trích quỹ dự phòng';
+
+export const EXPENSE_CATEGORIES = [
+  'Trả nợ nhà',
+  'Trả góp xe',
+  'Con nhỏ',
+  'Học tập',
+  'Nhà & Điện nước',
+  'Ăn uống',
+  'Xe & Đi lại',
+  'Y tế & Bảo hiểm',
+  'Gia đình',
+  'Hưởng thụ',
+  'Chi khác',
+  EMERGENCY_FUND_CATEGORY,
+] as const;
+
+export const DEFAULT_EXPENSE_CATEGORY = 'Ăn uống';
+
+export const INCOME_CATEGORIES = [
+  'Lương',
+  'Thưởng',
+  'Phụ cấp / Công tác',
+  'Đầu tư',
+  'Thu nhập khác',
+] as const;
+
+export const DEFAULT_INCOME_CATEGORY = 'Lương';
+
+export const ESSENTIAL_EXPENSE_CATEGORIES = [
+  'Trả nợ nhà',
+  'Trả góp xe',
+  'Con nhỏ',
+  'Nhà & Điện nước',
+  'Ăn uống',
+  'Xe & Đi lại',
+  'Y tế & Bảo hiểm',
+] as const;
+
+// Legacy aliases from earlier app versions so older historical rows remain accurate
+const LEGACY_ESSENTIAL_ALIASES = new Set([
+  'nhà ở & điện nước',
+  'nhà ở',
+  'đi lại',
+  'sức khỏe',
+]);
+
+const ESSENTIAL_CATEGORY_SET = new Set(
+  ESSENTIAL_EXPENSE_CATEGORIES.map((c) => c.toLowerCase())
+);
+
+export function isEmergencyFundCategory(category: string): boolean {
+  return category.trim().toLowerCase() === EMERGENCY_FUND_CATEGORY.toLowerCase();
+}
+
+export function isEssentialExpenseCategory(category: string): boolean {
+  const normalized = category.trim().toLowerCase();
+  return ESSENTIAL_CATEGORY_SET.has(normalized) || LEGACY_ESSENTIAL_ALIASES.has(normalized);
+}
+
 export interface CategorySummary {
   category: string;
   amount: number;
@@ -43,8 +103,11 @@ export interface CategorySummary {
 export interface MonthlyFinanceSummary {
   totalIncome: number;
   totalExpense: number;
+  livingExpense: number;
+  emergencyFundContribution: number;
   netBalance: number;
   expenseCategories: CategorySummary[];
+  livingExpenseCategories: CategorySummary[];
   incomeCategories: CategorySummary[];
 }
 
@@ -55,8 +118,11 @@ export function computeMonthlyFinanceSummary(
   const inMonth = transactions.filter((t) => getMonthKey(t.date) === monthKey);
   let totalIncome = 0;
   let totalExpense = 0;
+  let livingExpense = 0;
+  let emergencyFundContribution = 0;
 
   const expenseMap = new Map<string, { amount: number; count: number }>();
+  const livingExpenseMap = new Map<string, { amount: number; count: number }>();
   const incomeMap = new Map<string, { amount: number; count: number }>();
 
   for (const tx of inMonth) {
@@ -72,6 +138,16 @@ export function computeMonthlyFinanceSummary(
       entry.amount += tx.amount;
       entry.count += 1;
       expenseMap.set(tx.category, entry);
+
+      if (isEmergencyFundCategory(tx.category)) {
+        emergencyFundContribution += tx.amount;
+      } else {
+        livingExpense += tx.amount;
+        const livingEntry = livingExpenseMap.get(tx.category) ?? { amount: 0, count: 0 };
+        livingEntry.amount += tx.amount;
+        livingEntry.count += 1;
+        livingExpenseMap.set(tx.category, livingEntry);
+      }
     }
   }
 
@@ -92,9 +168,119 @@ export function computeMonthlyFinanceSummary(
   return {
     totalIncome,
     totalExpense,
+    livingExpense,
+    emergencyFundContribution,
     netBalance: totalIncome - totalExpense,
     expenseCategories: toSortedList(expenseMap, totalExpense),
+    livingExpenseCategories: toSortedList(livingExpenseMap, livingExpense),
     incomeCategories: toSortedList(incomeMap, totalIncome),
+  };
+}
+
+export type RunwayStatus = 'danger' | 'warning' | 'safe' | 'unset';
+
+export interface EmergencyFundOptions {
+  initialBalance?: number;
+  manualEssentialMonthly?: number;
+  useManualEssentialMonthly?: boolean;
+  targetMonths?: number;
+}
+
+export interface EmergencyFundMetrics {
+  initialBalance: number;
+  contributedTotal: number;
+  contributedCount: number;
+  currentBalance: number;
+  essentialTotalAllMonths: number;
+  essentialMonthsCount: number;
+  autoMonthlyEssential: number;
+  effectiveMonthlyEssential: number;
+  isUsingManualEssential: boolean;
+  runwayMonths: number | null;
+  targetMonths: number;
+  progressPercent: number;
+  status: RunwayStatus;
+}
+
+/**
+ * Computes Emergency Fund balance across all months and survival Runway (in months)
+ * against the average monthly mandatory essential expenses (7 essential categories).
+ */
+export function computeEmergencyFundRunway(
+  transactions: Transaction[],
+  options: EmergencyFundOptions = {}
+): EmergencyFundMetrics {
+  const targetMonths = Math.max(1, options.targetMonths ?? 6);
+  const initialBalance = Math.max(0, Math.round(options.initialBalance ?? 0));
+  const manualEssential = Math.max(0, Math.round(options.manualEssentialMonthly ?? 0));
+  const wantsManual = Boolean(options.useManualEssentialMonthly && manualEssential > 0);
+
+  let contributedTotal = 0;
+  let contributedCount = 0;
+  let essentialTotalAllMonths = 0;
+  const essentialMonths = new Set<string>();
+
+  for (const tx of transactions) {
+    if (isEmergencyFundCategory(tx.category)) {
+      contributedTotal += tx.amount;
+      contributedCount += 1;
+      continue;
+    }
+    if (tx.type === 'expense' && isEssentialExpenseCategory(tx.category)) {
+      essentialTotalAllMonths += tx.amount;
+      const mKey = getMonthKey(tx.date);
+      if (mKey.length === 7) {
+        essentialMonths.add(mKey);
+      }
+    }
+  }
+
+  const currentBalance = initialBalance + contributedTotal;
+  const essentialMonthsCount = essentialMonths.size;
+  const autoMonthlyEssential =
+    essentialMonthsCount > 0 ? Math.round(essentialTotalAllMonths / essentialMonthsCount) : 0;
+
+  const effectiveMonthlyEssential = wantsManual ? manualEssential : autoMonthlyEssential;
+  const isUsingManualEssential = wantsManual;
+
+  if (effectiveMonthlyEssential <= 0) {
+    return {
+      initialBalance,
+      contributedTotal,
+      contributedCount,
+      currentBalance,
+      essentialTotalAllMonths,
+      essentialMonthsCount,
+      autoMonthlyEssential,
+      effectiveMonthlyEssential: 0,
+      isUsingManualEssential,
+      runwayMonths: null,
+      targetMonths,
+      progressPercent: 0,
+      status: 'unset',
+    };
+  }
+
+  const rawRunway = currentBalance / effectiveMonthlyEssential;
+  const runwayMonths = Math.round(rawRunway * 10) / 10;
+  const progressPercent = Math.min(100, Math.max(0, Math.round((runwayMonths / targetMonths) * 100)));
+  const status: RunwayStatus =
+    runwayMonths >= targetMonths ? 'safe' : runwayMonths >= 3 ? 'warning' : 'danger';
+
+  return {
+    initialBalance,
+    contributedTotal,
+    contributedCount,
+    currentBalance,
+    essentialTotalAllMonths,
+    essentialMonthsCount,
+    autoMonthlyEssential,
+    effectiveMonthlyEssential,
+    isUsingManualEssential,
+    runwayMonths,
+    targetMonths,
+    progressPercent,
+    status,
   };
 }
 
