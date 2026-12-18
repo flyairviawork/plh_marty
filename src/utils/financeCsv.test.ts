@@ -97,5 +97,6 @@ test('buildTransactionsJson, template CSV, and export filenames work cleanly', (
 
   assert.equal(buildExportFilename('month', '2026-12', '2026-12-18', 'csv'), 'thu-chi-2026-12.csv');
   assert.equal(buildExportFilename('filtered', '2026-12', '2026-12-18', 'json'), 'thu-chi-loc-2026-12.json');
+  assert.equal(buildExportFilename('year', '2026-12', '2026-12-18', 'csv', 2026), 'thu-chi-nam-2026.csv');
   assert.equal(buildExportFilename('all', '2026-12', '2026-12-18', 'csv'), 'thu-chi-tat-ca-2026-12-18.csv');
 });

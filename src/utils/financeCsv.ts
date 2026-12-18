@@ -114,16 +114,21 @@ export function buildTransactionsTemplateCsv(todayIso: string): string {
 }
 
 export function buildExportFilename(
-  scope: 'month' | 'filtered' | 'all',
+  scope: 'month' | 'filtered' | 'year' | 'all',
   monthKey: string,
   todayIso: string,
-  ext: 'csv' | 'json'
+  ext: 'csv' | 'json',
+  year?: number
 ): string {
   if (scope === 'month') {
     return `thu-chi-${monthKey}.${ext}`;
   }
   if (scope === 'filtered') {
     return `thu-chi-loc-${monthKey}.${ext}`;
+  }
+  if (scope === 'year') {
+    const targetYear = year ?? Number(monthKey.slice(0, 4));
+    return `thu-chi-nam-${targetYear}.${ext}`;
   }
   return `thu-chi-tat-ca-${todayIso}.${ext}`;
 }

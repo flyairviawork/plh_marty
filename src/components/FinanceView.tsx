@@ -40,7 +40,9 @@ import {
   type ParsedCsvImportResult,
 } from '../utils/financeCsv';
 import { DEFAULT_WALLETS, createItemId } from '../utils/sheetsCodec';
+import { computeYearlyFinanceSummary } from '../utils/yearlyFinance';
 import { BottomSheet } from './BottomSheet';
+import { YearlyFinanceOverview } from './YearlyFinanceOverview';
 
 const QUICK_AMOUNT_PRESETS = [
   { value: 20_000, label: '+20k' },
@@ -139,7 +141,11 @@ export function FinanceView({
     [wallets]
   );
   const todayIso = formatIsoDate(new Date());
+  const [viewMode, setViewMode] = useState<'month' | 'year'>('month');
   const [monthKey, setMonthKey] = useState(() => getMonthKey(todayIso));
+  const [selectedYear, setSelectedYear] = useState<number>(
+    () => Number(todayIso.slice(0, 4)) || new Date().getFullYear()
+  );
   const [typeFilter, setTypeFilter] = useState<'all' | TransactionType>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [includeEmergencyInChart, setIncludeEmergencyInChart] = useState(false);
@@ -201,7 +207,7 @@ export function FinanceView({
   // Bottom sheet state (Export / Import Transactions)
   const [transferSheetOpen, setTransferSheetOpen] = useState(false);
   const [transferTab, setTransferTab] = useState<'export' | 'import'>('export');
-  const [exportScope, setExportScope] = useState<'month' | 'filtered' | 'all'>('month');
+  const [exportScope, setExportScope] = useState<'month' | 'filtered' | 'year' | 'all'>('month');
   const [transferNotice, setTransferNotice] = useState<string | null>(null);
   const [importFilename, setImportFilename] = useState<string | null>(null);
   const [importPreview, setImportPreview] = useState<ParsedCsvImportResult | null>(null);
@@ -224,9 +230,25 @@ export function FinanceView({
     [transactions, activeEmergencySettings]
   );
 
+  const yearlySummary = useMemo(
+    () =>
+      computeYearlyFinanceSummary(transactions, selectedYear, {
+        initialBalance: activeEmergencySettings.emergencyFundInitialBalance,
+        manualEssentialMonthly: activeEmergencySettings.manualEssentialMonthly,
+        useManualEssentialMonthly: activeEmergencySettings.useManualEssentialMonthly,
+        targetMonths: 6,
+      }),
+    [transactions, selectedYear, activeEmergencySettings]
+  );
+
   const monthTransactions = useMemo(
     () => transactions.filter((t) => getMonthKey(t.date) === monthKey),
     [transactions, monthKey]
+  );
+
+  const yearTransactions = useMemo(
+    () => transactions.filter((t) => t.date.startsWith(`${selectedYear}-`)),
+    [transactions, selectedYear]
   );
 
   const hasActiveFilter = typeFilter !== 'all' || searchQuery.trim().length > 0;
@@ -247,9 +269,10 @@ export function FinanceView({
 
   const exportTransactions = useMemo(() => {
     if (exportScope === 'all') return transactions;
+    if (exportScope === 'year') return yearTransactions;
     if (exportScope === 'filtered' && hasActiveFilter) return filteredTransactions;
     return monthTransactions;
-  }, [exportScope, transactions, filteredTransactions, monthTransactions, hasActiveFilter]);
+  }, [exportScope, transactions, yearTransactions, filteredTransactions, monthTransactions, hasActiveFilter]);
 
   const exportTotals = useMemo(() => {
     let income = 0;
@@ -263,7 +286,7 @@ export function FinanceView({
 
   const openTransferSheet = (tab: 'export' | 'import' = 'export') => {
     setTransferTab(tab);
-    setExportScope(hasActiveFilter ? 'filtered' : 'month');
+    setExportScope(viewMode === 'year' ? 'year' : hasActiveFilter ? 'filtered' : 'month');
     setTransferNotice(null);
     setImportError(null);
     setTransferSheetOpen(true);
@@ -276,7 +299,13 @@ export function FinanceView({
     }
     const effectiveScope =
       exportScope === 'filtered' && !hasActiveFilter ? 'month' : exportScope;
-    const filename = buildExportFilename(effectiveScope, monthKey, todayIso, 'csv');
+    const filename = buildExportFilename(
+      effectiveScope,
+      monthKey,
+      todayIso,
+      'csv',
+      selectedYear
+    );
     const csv = buildTransactionsCsv(exportTransactions);
     triggerFileDownload(csv, filename, 'text/csv;charset=utf-8;');
     setTransferNotice(`Đã tải xuống ${exportTransactions.length} giao dịch (${filename}).`);
@@ -289,9 +318,20 @@ export function FinanceView({
     }
     const effectiveScope =
       exportScope === 'filtered' && !hasActiveFilter ? 'month' : exportScope;
-    const filename = buildExportFilename(effectiveScope, monthKey, todayIso, 'json');
+    const filename = buildExportFilename(
+      effectiveScope,
+      monthKey,
+      todayIso,
+      'json',
+      selectedYear
+    );
     const json = buildTransactionsJson(exportTransactions, {
-      scope: effectiveScope === 'all' ? 'all' : `${effectiveScope}:${monthKey}`,
+      scope:
+        effectiveScope === 'all'
+          ? 'all'
+          : effectiveScope === 'year'
+          ? `year:${selectedYear}`
+          : `${effectiveScope}:${monthKey}`,
     });
     triggerFileDownload(json, filename, 'application/json;charset=utf-8;');
     setTransferNotice(`Đã tải bản sao lưu ${exportTransactions.length} giao dịch (${filename}).`);
@@ -517,31 +557,93 @@ export function FinanceView({
 
   return (
     <div className="space-y-1.5 sm:space-y-2.5">
-      {/* Ultra-dense Month selector + Add CTA */}
-      <div className="flex items-center justify-between gap-1.5">
-        <div className="flex items-center gap-0.5 rounded-md bg-white border border-slate-200 p-0.5">
-          <button
-            type="button"
-            onClick={() => setMonthKey((m) => shiftMonthKey(m, -1))}
-            aria-label="Tháng trước"
-            className="flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+      {/* View Mode Toggle + Period Selector + Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <div
+            role="tablist"
+            aria-label="Chế độ xem thu chi"
+            className="inline-flex items-center rounded-md bg-slate-100 border border-slate-200/90 p-0.5"
           >
-            <ChevronLeft className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-          </button>
-          <span className="px-1.5 sm:px-2 text-[11px] sm:text-xs font-bold text-slate-900 whitespace-nowrap tabular-nums">
-            {monthLabel}
-          </span>
-          <button
-            type="button"
-            onClick={() => setMonthKey((m) => shiftMonthKey(m, 1))}
-            aria-label="Tháng sau"
-            className="flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
-          >
-            <ChevronRight className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'month'}
+              onClick={() => setViewMode('month')}
+              className={`min-h-[24px] sm:min-h-[26px] px-2 sm:px-2.5 rounded text-[10.5px] sm:text-xs font-semibold transition-colors whitespace-nowrap ${
+                viewMode === 'month'
+                  ? 'bg-white text-blue-700 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Theo tháng
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'year'}
+              onClick={() => {
+                setSelectedYear(yearNum);
+                setViewMode('year');
+              }}
+              className={`min-h-[24px] sm:min-h-[26px] px-2 sm:px-2.5 rounded text-[10.5px] sm:text-xs font-semibold transition-colors whitespace-nowrap ${
+                viewMode === 'year'
+                  ? 'bg-white text-blue-700 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Tổng quan năm
+            </button>
+          </div>
+
+          {viewMode === 'month' ? (
+            <div className="flex items-center gap-0.5 rounded-md bg-white border border-slate-200 p-0.5">
+              <button
+                type="button"
+                onClick={() => setMonthKey((m) => shiftMonthKey(m, -1))}
+                aria-label="Tháng trước"
+                className="flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+              >
+                <ChevronLeft className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+              </button>
+              <span className="px-1.5 sm:px-2 text-[11px] sm:text-xs font-bold text-slate-900 whitespace-nowrap tabular-nums">
+                {monthLabel}
+              </span>
+              <button
+                type="button"
+                onClick={() => setMonthKey((m) => shiftMonthKey(m, 1))}
+                aria-label="Tháng sau"
+                className="flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+              >
+                <ChevronRight className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-0.5 rounded-md bg-white border border-slate-200 p-0.5">
+              <button
+                type="button"
+                onClick={() => setSelectedYear((y) => y - 1)}
+                aria-label="Năm trước"
+                className="flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+              >
+                <ChevronLeft className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+              </button>
+              <span className="px-2 sm:px-2.5 text-[11px] sm:text-xs font-bold text-slate-900 whitespace-nowrap tabular-nums">
+                Năm {selectedYear}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedYear((y) => y + 1)}
+                aria-label="Năm sau"
+                className="flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+              >
+                <ChevronRight className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+              </button>
+            </div>
+          )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 ml-auto">
           <button
             type="button"
             onClick={() => openTransferSheet('export')}
@@ -563,8 +665,21 @@ export function FinanceView({
         </div>
       </div>
 
-      {/* Ultra-dense 3-column Single-Row Summary Strip */}
-      <div className="grid grid-cols-3 gap-1 sm:gap-2">
+      {viewMode === 'year' ? (
+        <YearlyFinanceOverview
+          summary={yearlySummary}
+          isLoading={isLoading}
+          onSelectMonth={(mk) => {
+            setMonthKey(mk);
+            setViewMode('month');
+          }}
+          onOpenEmergencySettings={openEmergencyFundSheet}
+          onOpenCreateTransaction={() => openCreateSheet('expense')}
+        />
+      ) : (
+        <>
+          {/* Ultra-dense 3-column Single-Row Summary Strip */}
+          <div className="grid grid-cols-3 gap-1 sm:gap-2">
         <div className="rounded-lg bg-white border border-slate-200 px-2 py-1.5 sm:px-3 sm:py-2">
           <p className="text-[9.5px] sm:text-[10.5px] font-medium text-slate-500 truncate">
             Số dư
@@ -956,6 +1071,8 @@ export function FinanceView({
           )}
         </aside>
       </div>
+        </>
+      )}
 
       {/* Add / Edit Transaction Bottom Sheet */}
       <BottomSheet
@@ -1406,6 +1523,21 @@ export function FinanceView({
                       </span>
                     </button>
                   )}
+
+                    <button
+                      type="button"
+                      onClick={() => setExportScope('year')}
+                      className={`w-full text-left px-3 py-2 rounded-xl border text-xs transition-colors flex items-center justify-between gap-2 ${
+                        exportScope === 'year'
+                          ? 'border-blue-600 bg-blue-50/70 text-blue-950 font-semibold'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span>Cả năm {selectedYear} (12 tháng)</span>
+                      <span className="tabular-nums text-[11px] opacity-80">
+                        {yearTransactions.length} khoản
+                      </span>
+                    </button>
 
                   <button
                     type="button"

@@ -1,0 +1,120 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { Transaction } from '../types';
+import {
+  EMERGENCY_FUND_CATEGORY,
+  classifyExpenseBlock,
+  computeYearlyFinanceSummary,
+} from './yearlyFinance';
+
+function mkTx(
+  id: string,
+  date: string,
+  type: 'income' | 'expense',
+  category: string,
+  amount: number
+): Transaction {
+  return {
+    id,
+    rowIndex: 2,
+    date,
+    type,
+    category,
+    amount,
+    note: '',
+    paymentMethod: 'Chuyển khoản',
+    updatedAt: '',
+  };
+}
+
+test('classifyExpenseBlock maps all 12 categories and legacy aliases into the 4 macro blocks', () => {
+  assert.equal(classifyExpenseBlock('Trả nợ nhà'), 'fixed_debt');
+  assert.equal(classifyExpenseBlock('Trả góp xe'), 'fixed_debt');
+  assert.equal(classifyExpenseBlock('Con nhỏ'), 'family_essential');
+  assert.equal(classifyExpenseBlock('Nhà & Điện nước'), 'family_essential');
+  assert.equal(classifyExpenseBlock('Nhà ở & Điện nước'), 'family_essential');
+  assert.equal(classifyExpenseBlock('Ăn uống'), 'family_essential');
+  assert.equal(classifyExpenseBlock('Xe & Đi lại'), 'family_essential');
+  assert.equal(classifyExpenseBlock('Y tế & Bảo hiểm'), 'family_essential');
+  assert.equal(classifyExpenseBlock('Học tập'), 'growth_obligation');
+  assert.equal(classifyExpenseBlock('Gia đình'), 'growth_obligation');
+  assert.equal(classifyExpenseBlock('Hưởng thụ'), 'flexible_other');
+  assert.equal(classifyExpenseBlock('Chi khác'), 'flexible_other');
+  assert.equal(classifyExpenseBlock('Mua sắm'), 'flexible_other');
+  assert.equal(classifyExpenseBlock(EMERGENCY_FUND_CATEGORY), 'emergency_fund');
+});
+
+test('computeYearlyFinanceSummary calculates KPIs, savings rate, 4 blocks, runway, and >35% debt warning', () => {
+  const txs: Transaction[] = [
+    // Prior year emergency contribution (counts in cumulative Emergency Fund, NOT in 2026 KPIs)
+    mkTx('p1', '2025-11-10', 'expense', EMERGENCY_FUND_CATEGORY, 20_000_000),
+    // 2026 Month 1: Income 40M, Debt 18M, Essential 10M, Growth 2M, Flexible 2M, Reserve 5M
+    mkTx('1', '2026-01-05', 'income', 'Lương', 40_000_000),
+    mkTx('2', '2026-01-06', 'expense', 'Trả nợ nhà', 12_000_000),
+    mkTx('3', '2026-01-07', 'expense', 'Trả góp xe', 6_000_000),
+    mkTx('4', '2026-01-10', 'expense', 'Ăn uống', 6_000_000),
+    mkTx('5', '2026-01-12', 'expense', 'Con nhỏ', 4_000_000),
+    mkTx('6', '2026-01-15', 'expense', 'Học tập', 2_000_000),
+    mkTx('7', '2026-01-20', 'expense', 'Hưởng thụ', 2_000_000),
+    mkTx('8', '2026-01-25', 'expense', EMERGENCY_FUND_CATEGORY, 5_000_000),
+    // 2026 Month 2: Income 60M, Debt 18M, Essential 10M, Flexible 4M, Reserve 5M
+    mkTx('9', '2026-02-05', 'income', 'Lương', 40_000_000),
+    mkTx('10', '2026-02-10', 'income', 'Thưởng', 20_000_000),
+    mkTx('11', '2026-02-06', 'expense', 'Trả nợ nhà', 12_000_000),
+    mkTx('12', '2026-02-07', 'expense', 'Trả góp xe', 6_000_000),
+    mkTx('13', '2026-02-11', 'expense', 'Nhà & Điện nước', 4_000_000),
+    mkTx('14', '2026-02-12', 'expense', 'Ăn uống', 6_000_000),
+    mkTx('15', '2026-02-18', 'expense', 'Chi khác', 4_000_000),
+    mkTx('16', '2026-02-25', 'expense', EMERGENCY_FUND_CATEGORY, 5_000_000),
+  ];
+
+  const summary = computeYearlyFinanceSummary(txs, 2026, { initialBalance: 26_000_000 });
+
+  assert.equal(summary.hasData, true);
+  assert.equal(summary.activeMonthsCount, 2);
+  // Total income = 100M, Living expense = 32M + 32M = 64M (excludes 10M reserve)
+  assert.equal(summary.totalIncome, 100_000_000);
+  assert.equal(summary.avgMonthlyIncome, 50_000_000);
+  assert.equal(summary.totalLivingExpense, 64_000_000);
+  assert.equal(summary.avgMonthlyLivingExpense, 32_000_000);
+  assert.equal(summary.yearlyEmergencyContribution, 10_000_000);
+  assert.equal(summary.netSavings, 36_000_000);
+  assert.equal(summary.savingsRatePct, 36);
+
+  // Cumulative Emergency Fund = 26M initial + 20M (2025) + 10M (2026) = 56M
+  // 2026 monthly essential = (28M + 28M) / 2 = 28M/mo -> Runway = 56 / 28 = 2.0 months (danger)
+  assert.equal(summary.cumulativeEmergencyFund, 56_000_000);
+  assert.equal(summary.yearlyMonthlyEssential, 28_000_000);
+  assert.equal(summary.runwayMonths, 2.0);
+  assert.equal(summary.runwayStatus, 'danger');
+
+  // 4 blocks check: fixed_debt = 36M (36% of income -> warning!), family_essential = 20M, growth = 2M, flexible = 6M
+  const fixedDebt = summary.expenseBlocks.find((b) => b.id === 'fixed_debt')!;
+  assert.equal(fixedDebt.amount, 36_000_000);
+  assert.equal(fixedDebt.pctOfIncome, 36);
+  assert.equal(fixedDebt.pctOfExpense, 56.3);
+  assert.equal(summary.insights.isFixedDebtWarning, true);
+  assert.equal(summary.insights.fixedDebtToIncomePct, 36);
+
+  // Insights check
+  assert.equal(summary.insights.highestIncomeMonth?.month, 2);
+  assert.equal(summary.insights.highestIncomeMonth?.amount, 60_000_000);
+  assert.equal(summary.insights.topExpenseCategory?.category, 'Trả nợ nhà');
+  assert.equal(summary.insights.topExpenseCategory?.amount, 24_000_000);
+
+  // All 12 expense categories present and sorted descending
+  assert.equal(summary.categoryRankings.length, 12);
+  assert.equal(summary.categoryRankings[0].category, 'Trả nợ nhà');
+});
+
+test('computeYearlyFinanceSummary handles empty year cleanly without NaN', () => {
+  const summary = computeYearlyFinanceSummary([], 2026);
+  assert.equal(summary.hasData, false);
+  assert.equal(summary.totalIncome, 0);
+  assert.equal(summary.totalLivingExpense, 0);
+  assert.equal(summary.savingsRatePct, null);
+  assert.equal(summary.runwayMonths, null);
+  assert.equal(summary.insights.isFixedDebtWarning, false);
+  assert.equal(summary.monthlySeries.length, 12);
+  assert.equal(summary.categoryRankings.length, 12);
+});
