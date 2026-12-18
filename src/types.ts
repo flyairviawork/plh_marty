@@ -64,11 +64,40 @@ export interface AccountProfile {
   useManualEssentialMonthly?: boolean;
 }
 
+export type DebtStatus = 'Đang trả' | 'Đã tất toán';
+
+export interface DebtRecord {
+  id: string;
+  rowIndex: number; // 1-based row number in Google Sheet tab VayNo
+  tenKhoanVay: string;
+  chuNo: string;
+  tongVay: number;
+  daTra: number;
+  conLai: number;
+  ngayVay: string; // YYYY-MM-DD
+  mucTraHangThang: number;
+  ghiChu: string;
+  trangThai: DebtStatus;
+}
+
+export interface DebtRepayment {
+  id: string;
+  rowIndex: number; // 1-based row number in Google Sheet tab LichSuTraNo
+  vayId: string;
+  ngayTra: string; // YYYY-MM-DD
+  soTien: number;
+  phuongThuc: string;
+  ghiChu: string;
+  daGhiThuChi: boolean;
+}
+
 export interface SheetIdsMap {
   ThuChi?: number;
   CongViec?: number;
   MucTieu?: number;
   TaiKhoan?: number;
+  VayNo?: number;
+  LichSuTraNo?: number;
 }
 
 export interface SpreadsheetInfo {
@@ -89,6 +118,8 @@ export interface WorkspaceData {
   transactions: Transaction[];
   tasks: CalendarTask[];
   goals: PersonalGoal[];
+  debts: DebtRecord[];
+  debtRepayments: DebtRepayment[];
   accountProfile: AccountProfile;
   sheetIds: SheetIdsMap;
   spreadsheetTitle: string;

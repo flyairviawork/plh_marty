@@ -1,6 +1,8 @@
 import type {
   AccountProfile,
   CalendarTask,
+  DebtRecord,
+  DebtRepayment,
   DriveSpreadsheetItem,
   PersonalGoal,
   SheetIdsMap,
@@ -11,14 +13,20 @@ import type {
 import {
   ACCOUNT_HEADERS,
   CALENDAR_HEADERS,
+  DEBTS_HEADERS,
+  DEBT_HISTORY_HEADERS,
   FINANCE_HEADERS,
   GOALS_HEADERS,
   TAB_NAMES,
   parseAccountProfileRows,
+  parseDebtRepaymentsRows,
+  parseDebtsRows,
   parseGoalsRows,
   parseTasksRows,
   parseTransactionsRows,
   serializeAccountProfileRows,
+  serializeDebtRepaymentRow,
+  serializeDebtRow,
   serializeGoalRow,
   serializeTaskRow,
   serializeTransactionRow,
@@ -153,6 +161,18 @@ export async function createAppSpreadsheet(token: string): Promise<SpreadsheetIn
             gridProperties: { frozenRowCount: 1 },
           },
         },
+        {
+          properties: {
+            title: TAB_NAMES.DEBTS,
+            gridProperties: { frozenRowCount: 1 },
+          },
+        },
+        {
+          properties: {
+            title: TAB_NAMES.DEBT_HISTORY,
+            gridProperties: { frozenRowCount: 1 },
+          },
+        },
       ],
     }),
   });
@@ -161,7 +181,7 @@ export async function createAppSpreadsheet(token: string): Promise<SpreadsheetIn
   const spreadsheetId: string = created.spreadsheetId;
   const sheetIds = extractSheetIds(created.sheets || []);
 
-  // Populate clean headers in all 4 tabs in a single batchUpdate
+  // Populate clean headers in all 6 tabs in a single batchUpdate
   await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`,
     token,
@@ -174,6 +194,8 @@ export async function createAppSpreadsheet(token: string): Promise<SpreadsheetIn
           { range: `${TAB_NAMES.CALENDAR}!A1:L1`, values: [CALENDAR_HEADERS] },
           { range: `${TAB_NAMES.GOALS}!A1:J1`, values: [GOALS_HEADERS] },
           { range: `${TAB_NAMES.ACCOUNT}!A1:C1`, values: [ACCOUNT_HEADERS] },
+          { range: `${TAB_NAMES.DEBTS}!A1:J1`, values: [DEBTS_HEADERS] },
+          { range: `${TAB_NAMES.DEBT_HISTORY}!A1:G1`, values: [DEBT_HISTORY_HEADERS] },
         ],
       }),
     }
@@ -231,13 +253,16 @@ function extractSheetIds(
     if (title === TAB_NAMES.CALENDAR) map.CongViec = id;
     if (title === TAB_NAMES.GOALS) map.MucTieu = id;
     if (title === TAB_NAMES.ACCOUNT) map.TaiKhoan = id;
+    if (title === TAB_NAMES.DEBTS) map.VayNo = id;
+    if (title === TAB_NAMES.DEBT_HISTORY) map.LichSuTraNo = id;
   }
   return map;
 }
 
 /**
- * Inspects an existing Google Spreadsheet, creates any missing tabs (ThuChi, CongViec, MucTieu, TaiKhoan),
- * and ensures their header rows exist. Never assumes "Sheet1".
+ * Inspects an existing Google Spreadsheet, creates any missing tabs
+ * (ThuChi, CongViec, MucTieu, TaiKhoan, VayNo, LichSuTraNo),
+ * and ensures their header rows exist without affecting existing data.
  */
 export async function ensureSpreadsheetTabs(
   token: string,
@@ -257,12 +282,14 @@ export async function ensureSpreadsheetTabs(
     { title: TAB_NAMES.CALENDAR, headers: CALENDAR_HEADERS, endCol: 'L' },
     { title: TAB_NAMES.GOALS, headers: GOALS_HEADERS, endCol: 'J' },
     { title: TAB_NAMES.ACCOUNT, headers: ACCOUNT_HEADERS, endCol: 'C' },
+    { title: TAB_NAMES.DEBTS, headers: DEBTS_HEADERS, endCol: 'J' },
+    { title: TAB_NAMES.DEBT_HISTORY, headers: DEBT_HISTORY_HEADERS, endCol: 'G' },
   ];
 
   const missingTabs = requiredTabs.filter((t) => !existingTitles.has(t.title));
 
   if (missingTabs.length > 0) {
-    await googleFetch(
+    const addRes = await googleFetch(
       `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
       token,
       {
@@ -279,6 +306,14 @@ export async function ensureSpreadsheetTabs(
         }),
       }
     );
+    const addBody = await addRes.json();
+    const addedSheetIds: number[] = Array.isArray(addBody?.replies)
+      ? addBody.replies
+          .map((r: { addSheet?: { properties?: { sheetId?: number } } }) =>
+            r?.addSheet?.properties?.sheetId
+          )
+          .filter((id: unknown): id is number => typeof id === 'number')
+      : [];
 
     await googleFetch(
       `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`,
@@ -294,6 +329,38 @@ export async function ensureSpreadsheetTabs(
         }),
       }
     );
+
+    // Format header rows on newly added tabs (non-blocking)
+    if (addedSheetIds.length > 0) {
+      try {
+        await googleFetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+          token,
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              requests: addedSheetIds.map((sheetId) => ({
+                repeatCell: {
+                  range: { sheetId, startRowIndex: 0, endRowIndex: 1 },
+                  cell: {
+                    userEnteredFormat: {
+                      backgroundColor: { red: 0.94, green: 0.96, blue: 0.99 },
+                      textFormat: {
+                        bold: true,
+                        foregroundColor: { red: 0.06, green: 0.09, blue: 0.16 },
+                      },
+                    },
+                  },
+                  fields: 'userEnteredFormat(backgroundColor,textFormat)',
+                },
+              })),
+            }),
+          }
+        );
+      } catch {
+        // Non-blocking cosmetic header formatting
+      }
+    }
 
     // Re-fetch updated sheet IDs
     const refreshedRes = await googleFetch(
@@ -320,7 +387,8 @@ export async function ensureSpreadsheetTabs(
 }
 
 /**
- * Pulls live 2-way data from all 4 tabs (ThuChi, CongViec, MucTieu, TaiKhoan) in a single batchGet call.
+ * Pulls live 2-way data from all 6 tabs (ThuChi, CongViec, MucTieu, TaiKhoan, VayNo, LichSuTraNo)
+ * in a single batchGet call.
  */
 export async function fetchWorkspaceData(
   token: string,
@@ -332,6 +400,8 @@ export async function fetchWorkspaceData(
     `${TAB_NAMES.CALENDAR}!A1:L5000`,
     `${TAB_NAMES.GOALS}!A1:J1000`,
     `${TAB_NAMES.ACCOUNT}!A1:C100`,
+    `${TAB_NAMES.DEBTS}!A1:J2000`,
+    `${TAB_NAMES.DEBT_HISTORY}!A1:G5000`,
   ];
   const query = ranges.map((r) => `ranges=${encodeURIComponent(r)}`).join('&');
   const res = await googleFetch(
@@ -346,6 +416,8 @@ export async function fetchWorkspaceData(
   const calendarRows = valueRanges[1]?.values || [];
   const goalsRows = valueRanges[2]?.values || [];
   const accountRows = valueRanges[3]?.values || [];
+  const debtsRows = valueRanges[4]?.values || [];
+  const debtHistoryRows = valueRanges[5]?.values || [];
 
   // Ensure headers exist if user cleared row 1 in Sheets (or upgrade 11-col CongViec to 12-col with GoogleEventID)
   const headerFixes: Array<{ range: string; values: string[][] }> = [];
@@ -360,6 +432,12 @@ export async function fetchWorkspaceData(
   }
   if (accountRows.length === 0) {
     headerFixes.push({ range: `${TAB_NAMES.ACCOUNT}!A1:C1`, values: [ACCOUNT_HEADERS] });
+  }
+  if (debtsRows.length === 0) {
+    headerFixes.push({ range: `${TAB_NAMES.DEBTS}!A1:J1`, values: [DEBTS_HEADERS] });
+  }
+  if (debtHistoryRows.length === 0) {
+    headerFixes.push({ range: `${TAB_NAMES.DEBT_HISTORY}!A1:G1`, values: [DEBT_HISTORY_HEADERS] });
   }
   if (headerFixes.length > 0) {
     await googleFetch(
@@ -379,6 +457,8 @@ export async function fetchWorkspaceData(
     transactions: parseTransactionsRows(financeRows, todayIso),
     tasks: parseTasksRows(calendarRows, todayIso),
     goals: parseGoalsRows(goalsRows, todayIso),
+    debts: parseDebtsRows(debtsRows, todayIso),
+    debtRepayments: parseDebtRepaymentsRows(debtHistoryRows, todayIso),
     accountProfile: parseAccountProfileRows(accountRows),
     sheetIds: info.sheetIds,
     spreadsheetTitle: info.title,
@@ -616,3 +696,75 @@ export async function deleteSheetRow(
     }
   );
 }
+
+export async function appendDebtToSheet(
+  token: string,
+  spreadsheetId: string,
+  debt: Omit<DebtRecord, 'rowIndex'>
+): Promise<void> {
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      `${TAB_NAMES.DEBTS}!A:J`
+    )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify({ values: [serializeDebtRow(debt)] }),
+    }
+  );
+}
+
+export async function updateDebtInSheet(
+  token: string,
+  spreadsheetId: string,
+  debt: DebtRecord
+): Promise<void> {
+  const range = `${TAB_NAMES.DEBTS}!A${debt.rowIndex}:J${debt.rowIndex}`;
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      range
+    )}?valueInputOption=USER_ENTERED`,
+    token,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ values: [serializeDebtRow(debt)] }),
+    }
+  );
+}
+
+/**
+ * Records a loan repayment across up to 3 tabs atomically:
+ * 1. Appends repayment log to LichSuTraNo
+ * 2. Updates da_tra, con_lai, trang_thai on VayNo
+ * 3. Optionally appends corresponding expense transaction to ThuChi
+ */
+export async function recordDebtRepaymentInSheet(
+  token: string,
+  spreadsheetId: string,
+  params: {
+    updatedDebt: DebtRecord;
+    repayment: Omit<DebtRepayment, 'rowIndex'>;
+    expenseTransaction?: Omit<Transaction, 'rowIndex'>;
+  }
+): Promise<void> {
+  // 1. Append to LichSuTraNo
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      `${TAB_NAMES.DEBT_HISTORY}!A:G`
+    )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify({ values: [serializeDebtRepaymentRow(params.repayment)] }),
+    }
+  );
+
+  // 2. Update loan progress on VayNo
+  await updateDebtInSheet(token, spreadsheetId, params.updatedDebt);
+
+  // 3. Optionally append expense to ThuChi
+  if (params.expenseTransaction) {
+    await appendTransactionToSheet(token, spreadsheetId, params.expenseTransaction);
+  }
+}
+

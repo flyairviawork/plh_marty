@@ -16,6 +16,8 @@ import type { DriveSpreadsheetItem } from '../types';
 import {
   ACCOUNT_HEADERS,
   CALENDAR_HEADERS,
+  DEBTS_HEADERS,
+  DEBT_HISTORY_HEADERS,
   FINANCE_HEADERS,
   GOALS_HEADERS,
   TAB_NAMES,
@@ -33,7 +35,13 @@ interface SyncSettingsViewProps {
   lastSyncedAt: string | null;
   isSyncing: boolean;
   autoSyncEnabled: boolean;
-  counts: { transactions: number; tasks: number; goals: number };
+  counts: {
+    transactions: number;
+    tasks: number;
+    goals: number;
+    debts: number;
+    debtRepayments: number;
+  };
   googleCalendarCount: number;
   pendingCalendarSyncCount: number;
   calendarSyncEnabled: boolean;
@@ -129,7 +137,7 @@ export function SyncSettingsView({
               ) : (
                 <RefreshCw className="h-3.5 w-3.5" />
               )}
-              Đồng bộ ngay
+              Cấu hình / Đồng bộ lại Sheet
             </button>
 
             <a
@@ -155,7 +163,7 @@ export function SyncSettingsView({
         </div>
 
         {/* Record counts */}
-        <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-slate-100">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 pt-2 border-t border-slate-100">
           <div className="rounded-md bg-slate-50 px-2 py-1">
             <p className="text-[10px] text-slate-500">Tab {TAB_NAMES.FINANCE}</p>
             <p className="font-display text-sm sm:text-base font-bold text-slate-900 tabular-nums">
@@ -172,6 +180,18 @@ export function SyncSettingsView({
             <p className="text-[10px] text-slate-500">Tab {TAB_NAMES.GOALS}</p>
             <p className="font-display text-sm sm:text-base font-bold text-slate-900 tabular-nums">
               {counts.goals} dòng
+            </p>
+          </div>
+          <div className="rounded-md bg-slate-50 px-2 py-1">
+            <p className="text-[10px] text-slate-500">Tab {TAB_NAMES.DEBTS}</p>
+            <p className="font-display text-sm sm:text-base font-bold text-slate-900 tabular-nums">
+              {counts.debts} dòng
+            </p>
+          </div>
+          <div className="rounded-md bg-slate-50 px-2 py-1">
+            <p className="text-[10px] text-slate-500">Tab {TAB_NAMES.DEBT_HISTORY}</p>
+            <p className="font-display text-sm sm:text-base font-bold text-slate-900 tabular-nums">
+              {counts.debtRepayments} dòng
             </p>
           </div>
         </div>
@@ -307,10 +327,10 @@ export function SyncSettingsView({
           <ArrowLeftRight className="h-4 w-4 text-blue-700 shrink-0 mt-0.5" />
           <div>
             <h3 className="font-display text-xs sm:text-sm font-bold text-slate-900 leading-tight">
-              Cấu trúc 4 tab Google Sheets (đồng bộ 2 chiều)
+              Cấu trúc 6 tab Google Sheets (tự động khởi tạo &amp; đồng bộ 2 chiều)
             </h3>
             <p className="text-[10px] sm:text-[11px] text-slate-600 mt-0.5 leading-snug">
-              Hỗ trợ thêm/sửa/xóa trực tiếp trong Sheet (kể cả dòng không có ID, ngày{' '}
+              Tự động kiểm tra và tạo đủ các tab chuẩn mà không ảnh hưởng dữ liệu cũ. Hỗ trợ sửa trực tiếp trong Sheet (ngày{' '}
               <span className="font-mono">DD/MM/YYYY</span> hoặc{' '}
               <span className="font-mono">YYYY-MM-DD</span>).
             </p>
@@ -340,6 +360,18 @@ export function SyncSettingsView({
             <p className="font-semibold text-slate-900">4. {TAB_NAMES.ACCOUNT}</p>
             <p className="font-mono text-slate-600 mt-0.5 break-words leading-tight">
               {ACCOUNT_HEADERS.join(' | ')}
+            </p>
+          </div>
+          <div className="rounded-md bg-slate-50 border border-slate-200/80 p-2">
+            <p className="font-semibold text-slate-900">5. {TAB_NAMES.DEBTS}</p>
+            <p className="font-mono text-slate-600 mt-0.5 break-words leading-tight">
+              {DEBTS_HEADERS.join(' | ')}
+            </p>
+          </div>
+          <div className="rounded-md bg-slate-50 border border-slate-200/80 p-2">
+            <p className="font-semibold text-slate-900">6. {TAB_NAMES.DEBT_HISTORY}</p>
+            <p className="font-mono text-slate-600 mt-0.5 break-words leading-tight">
+              {DEBT_HISTORY_HEADERS.join(' | ')}
             </p>
           </div>
         </div>

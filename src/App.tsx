@@ -16,6 +16,8 @@ import type {
   ActiveTab,
   CalendarTask,
   ConfirmDialogState,
+  DebtRecord,
+  DebtRepayment,
   DriveSpreadsheetItem,
   PersonalGoal,
   SheetIdsMap,
@@ -30,6 +32,7 @@ import {
 import {
   AuthExpiredError,
   DEFAULT_SPREADSHEET_TITLE,
+  appendDebtToSheet,
   appendGoalToSheet,
   appendTaskToSheet,
   appendTasksBatchToSheet,
@@ -41,7 +44,9 @@ import {
   fetchWorkspaceData,
   findAppSpreadsheet,
   listAppSpreadsheets,
+  recordDebtRepaymentInSheet,
   saveAccountProfileToSheet,
+  updateDebtInSheet,
   updateGoalInSheet,
   updateTaskInSheet,
   updateTasksBatchInSheet,
@@ -55,6 +60,7 @@ import {
   updateGoogleCalendarEvent,
 } from './services/googleCalendarApi';
 import { formatVnd } from './utils/domainMath';
+import { computeRepaymentPreview } from './utils/debtMath';
 import { formatGoogleAuthError } from './utils/authErrors';
 import {
   computeCalendarSyncPlan,
@@ -73,6 +79,7 @@ import {
 import { SignedOutLanding } from './components/SignedOutLanding';
 import { SheetSetupScreen } from './components/SheetSetupScreen';
 import { FinanceView, type EmergencyFundSettings } from './components/FinanceView';
+import type { RecordRepaymentPayload } from './components/DebtLedgerView';
 import { CalendarView } from './components/CalendarView';
 import { GoalsView } from './components/GoalsView';
 import { SyncSettingsView } from './components/SyncSettingsView';
@@ -150,6 +157,8 @@ export default function App() {
   const [tasks, setTasks] = useState<CalendarTask[]>([]);
   const [googleEvents, setGoogleEvents] = useState<GoogleCalendarEvent[]>([]);
   const [goals, setGoals] = useState<PersonalGoal[]>([]);
+  const [debts, setDebts] = useState<DebtRecord[]>([]);
+  const [debtRepayments, setDebtRepayments] = useState<DebtRepayment[]>([]);
   const [accountProfile, setAccountProfile] = useState<AccountProfile>(DEFAULT_ACCOUNT_PROFILE);
   const hasAppliedDefaultTabRef = useRef(false);
 
@@ -258,6 +267,8 @@ export default function App() {
           setTransactions(cached.transactions);
           setTasks(cached.tasks);
           setGoals(cached.goals);
+          setDebts(cached.debts ?? []);
+          setDebtRepayments(cached.debtRepayments ?? []);
           setAccountProfile(cached.accountProfile);
           setLastSyncedAt(cached.lastSyncedAt);
           setHasDiscoveredSheet(true);
@@ -314,6 +325,8 @@ export default function App() {
         setTransactions(data.transactions);
         setTasks(data.tasks);
         setGoals(data.goals);
+        setDebts(data.debts);
+        setDebtRepayments(data.debtRepayments);
         setAccountProfile(data.accountProfile);
         if (!hasAppliedDefaultTabRef.current) {
           hasAppliedDefaultTabRef.current = true;
@@ -334,6 +347,8 @@ export default function App() {
             transactions: data.transactions,
             tasks: data.tasks,
             goals: data.goals,
+            debts: data.debts,
+            debtRepayments: data.debtRepayments,
             accountProfile: data.accountProfile,
             lastSyncedAt: syncedTime,
           });
@@ -814,6 +829,156 @@ export default function App() {
         await appendTransactionsBatchToSheet(activeToken, spreadsheetId, items);
         await loadFromSheet(activeToken, spreadsheetId, false);
         showToast(`Đã nhập ${items.length} khoản thu chi vào Google Sheet.`);
+      },
+    });
+  };
+
+  // --- Confirmed Debt Ledger ("Sổ Vay Nợ") Mutations (VayNo & LichSuTraNo) ---
+  const handleInitAndSyncSheets = async () => {
+    if (!spreadsheetId) return;
+    const activeToken = await ensureActiveToken();
+    if (!activeToken) return;
+    await loadFromSheet(activeToken, spreadsheetId, false);
+    showToast('Đã cấu hình đủ 6 tab (gồm VayNo & LichSuTraNo) và đồng bộ Google Sheet.');
+  };
+
+  const requestSaveDebt = (debt: Omit<DebtRecord, 'rowIndex'>, existing?: DebtRecord) => {
+    if (!spreadsheetId) return;
+    setConfirmDialog({
+      title: existing
+        ? 'Cập nhật khoản vay trên Google Sheet?'
+        : 'Thêm khoản vay vào tab VayNo?',
+      description: existing
+        ? `Cập nhật dòng ${existing.rowIndex} trong tab ${TAB_NAMES.DEBTS} của "${spreadsheetTitle}".`
+        : `Thêm khoản vay mới vào tab ${TAB_NAMES.DEBTS} trên Google Sheet (không gộp vào Thu nhập thực).`,
+      confirmLabel: existing ? 'Xác nhận cập nhật' : 'Lưu vào VayNo',
+      details: [
+        `Khoản vay: ${debt.tenKhoanVay} · Chủ nợ: ${debt.chuNo}`,
+        `Tổng vay: ${formatVnd(debt.tongVay)} · Đã trả: ${formatVnd(debt.daTra)} · Còn lại: ${formatVnd(debt.conLai)}`,
+      ],
+      onConfirm: async () => {
+        const activeToken = await ensureActiveToken();
+        if (!activeToken) return;
+        await ensureSpreadsheetTabs(activeToken, spreadsheetId);
+        if (existing) {
+          await updateDebtInSheet(activeToken, spreadsheetId, {
+            ...debt,
+            rowIndex: existing.rowIndex,
+          });
+        } else {
+          await appendDebtToSheet(activeToken, spreadsheetId, debt);
+        }
+        await loadFromSheet(activeToken, spreadsheetId, false);
+        showToast(
+          existing
+            ? 'Đã cập nhật khoản vay trên tab VayNo.'
+            : 'Đã lưu khoản vay mới vào tab VayNo.'
+        );
+      },
+    });
+  };
+
+  const requestDeleteDebt = (debt: DebtRecord) => {
+    if (!spreadsheetId) return;
+    const sheetId = sheetIds.VayNo;
+    if (typeof sheetId !== 'number') {
+      setSyncError('Chưa có mã trang tính VayNo. Vui lòng nhấn "Cấu hình / Đồng bộ lại Sheet".');
+      return;
+    }
+
+    setConfirmDialog({
+      title: 'Xóa khoản vay khỏi Google Sheet?',
+      description: `Thao tác này sẽ xóa vĩnh viễn dòng ${debt.rowIndex} trong tab ${TAB_NAMES.DEBTS} và không thể hoàn tác.`,
+      confirmLabel: 'Xóa khoản vay',
+      variant: 'danger',
+      details: [
+        `Khoản vay: ${debt.tenKhoanVay} (${debt.chuNo})`,
+        `Tổng vay: ${formatVnd(debt.tongVay)} · Còn lại: ${formatVnd(debt.conLai)}`,
+      ],
+      onConfirm: async () => {
+        const activeToken = await ensureActiveToken();
+        if (!activeToken) return;
+        await deleteSheetRow(activeToken, spreadsheetId, sheetId, debt.rowIndex);
+        await loadFromSheet(activeToken, spreadsheetId, false);
+        showToast('Đã xóa khoản vay khỏi Google Sheet.');
+      },
+    });
+  };
+
+  const requestRecordDebtRepayment = (payload: RecordRepaymentPayload) => {
+    if (!spreadsheetId) return;
+    const preview = computeRepaymentPreview(payload.debt, payload.paymentAmount);
+
+    const details = [
+      `Khoản vay: ${payload.debt.tenKhoanVay} (${payload.debt.chuNo})`,
+      `Trả kỳ này: ${formatVnd(payload.paymentAmount)} · Ngày ${payload.ngayTra} (${payload.phuongThuc})`,
+      `Sau kỳ này → Đã trả: ${formatVnd(preview.nextPaid)} | Còn lại: ${formatVnd(preview.nextRemaining)}${
+        preview.willSettle ? ' (Đã tất toán)' : ''
+      }`,
+      payload.recordInThuChi
+        ? `Ghi thêm 1 khoản Chi "${payload.expenseCategory}" vào tab ${TAB_NAMES.FINANCE}`
+        : `Không ghi thêm vào tab ${TAB_NAMES.FINANCE}`,
+    ];
+
+    setConfirmDialog({
+      title: 'Xác nhận ghi nhận trả nợ lên Google Sheet?',
+      description: `Ứng dụng sẽ ghi 1 dòng vào tab ${TAB_NAMES.DEBT_HISTORY}, cập nhật tiến độ trên tab ${TAB_NAMES.DEBTS}${
+        payload.recordInThuChi ? ` và ghi 1 khoản chi vào tab ${TAB_NAMES.FINANCE}` : ''
+      }.`,
+      confirmLabel: 'Xác nhận trả',
+      details,
+      onConfirm: async () => {
+        const activeToken = await ensureActiveToken();
+        if (!activeToken) return;
+        await ensureSpreadsheetTabs(activeToken, spreadsheetId);
+
+        const updatedDebt: DebtRecord = {
+          ...payload.debt,
+          daTra: preview.nextPaid,
+          conLai: preview.nextRemaining,
+          trangThai: preview.nextStatus,
+        };
+
+        const repaymentNote =
+          payload.ghiChu || `Trả nợ ${payload.debt.tenKhoanVay}`;
+
+        const repayment: Omit<DebtRepayment, 'rowIndex'> = {
+          id: createItemId('tn'),
+          vayId: payload.debt.id,
+          ngayTra: payload.ngayTra,
+          soTien: payload.paymentAmount,
+          phuongThuc: payload.phuongThuc,
+          ghiChu: repaymentNote,
+          daGhiThuChi: payload.recordInThuChi,
+        };
+
+        const expenseTransaction: Omit<Transaction, 'rowIndex'> | undefined =
+          payload.recordInThuChi
+            ? {
+                id: createItemId('tc'),
+                date: payload.ngayTra,
+                type: 'expense',
+                category: payload.expenseCategory,
+                amount: payload.paymentAmount,
+                note: payload.ghiChu
+                  ? `Trả nợ ${payload.debt.tenKhoanVay}: ${payload.ghiChu}`
+                  : `Trả nợ ${payload.debt.tenKhoanVay} (${payload.debt.chuNo})`,
+                paymentMethod: payload.phuongThuc,
+                updatedAt: new Date().toISOString(),
+              }
+            : undefined;
+
+        await recordDebtRepaymentInSheet(activeToken, spreadsheetId, {
+          updatedDebt,
+          repayment,
+          expenseTransaction,
+        });
+        await loadFromSheet(activeToken, spreadsheetId, false);
+        showToast(
+          preview.willSettle
+            ? `Chúc mừng! Đã tất toán "${payload.debt.tenKhoanVay}" và đồng bộ Sheet.`
+            : 'Đã ghi nhận trả nợ và đồng bộ Google Sheet.'
+        );
       },
     });
   };
@@ -1581,7 +1746,10 @@ export default function App() {
           {activeTab === 'finance' && (
             <FinanceView
               transactions={transactions}
+              debts={debts}
+              debtRepayments={debtRepayments}
               isLoading={isInitialDataLoad}
+              isSyncing={isSyncing}
               userEmail={user.email || undefined}
               monthlyBudget={accountProfile.monthlyBudget}
               wallets={accountProfile.wallets}
@@ -1592,6 +1760,10 @@ export default function App() {
               onSaveTransaction={requestSaveTransaction}
               onImportTransactions={requestImportTransactions}
               onDeleteTransaction={requestDeleteTransaction}
+              onInitAndSyncSheets={() => void handleInitAndSyncSheets()}
+              onSaveDebt={requestSaveDebt}
+              onDeleteDebt={requestDeleteDebt}
+              onRecordRepayment={requestRecordDebtRepayment}
             />
           )}
 
@@ -1620,6 +1792,8 @@ export default function App() {
                 transactions: transactions.length,
                 tasks: tasks.length,
                 goals: goals.length,
+                debts: debts.length,
+                debtRepayments: debtRepayments.length,
               }}
               googleCalendarCount={googleEvents.length}
               pendingCalendarSyncCount={calendarSyncPlan.totalOperations}
@@ -1633,7 +1807,8 @@ export default function App() {
               onSyncNow={async () => {
                 const activeToken = await ensureActiveToken();
                 if (!activeToken) return;
-                void loadFromSheet(activeToken, spreadsheetId, false);
+                await loadFromSheet(activeToken, spreadsheetId, false);
+                showToast('Đã cấu hình đủ 6 tab chuẩn và đồng bộ Google Sheet.');
                 listAppSpreadsheets(activeToken)
                   .then((files) => setDriveFiles(files))
                   .catch(() => {});

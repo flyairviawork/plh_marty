@@ -15,7 +15,7 @@ import {
   Upload,
   Wallet,
 } from 'lucide-react';
-import type { Transaction, TransactionType } from '../types';
+import type { DebtRecord, DebtRepayment, Transaction, TransactionType } from '../types';
 import {
   DEFAULT_EXPENSE_CATEGORY,
   DEFAULT_INCOME_CATEGORY,
@@ -42,6 +42,7 @@ import {
 import { DEFAULT_WALLETS, createItemId } from '../utils/sheetsCodec';
 import { computeYearlyFinanceSummary } from '../utils/yearlyFinance';
 import { BottomSheet } from './BottomSheet';
+import { DebtLedgerView, type RecordRepaymentPayload } from './DebtLedgerView';
 import { YearlyFinanceOverview } from './YearlyFinanceOverview';
 
 const QUICK_AMOUNT_PRESETS = [
@@ -97,7 +98,10 @@ function saveLocalEmergencySettings(userEmail: string | undefined, settings: Eme
 
 interface FinanceViewProps {
   transactions: Transaction[];
+  debts?: DebtRecord[];
+  debtRepayments?: DebtRepayment[];
   isLoading: boolean;
+  isSyncing?: boolean;
   userEmail?: string;
   monthlyBudget?: number;
   wallets?: string[];
@@ -108,6 +112,10 @@ interface FinanceViewProps {
   onSaveTransaction: (tx: Omit<Transaction, 'rowIndex'>, existing?: Transaction) => void;
   onImportTransactions?: (txs: Array<Omit<Transaction, 'rowIndex'>>) => void;
   onDeleteTransaction: (tx: Transaction) => void;
+  onInitAndSyncSheets?: () => void;
+  onSaveDebt?: (debt: Omit<DebtRecord, 'rowIndex'>, existing?: DebtRecord) => void;
+  onDeleteDebt?: (debt: DebtRecord) => void;
+  onRecordRepayment?: (payload: RecordRepaymentPayload) => void;
 }
 
 function triggerFileDownload(content: string, filename: string, mimeType: string) {
@@ -124,7 +132,10 @@ function triggerFileDownload(content: string, filename: string, mimeType: string
 
 export function FinanceView({
   transactions,
+  debts = [],
+  debtRepayments = [],
   isLoading,
+  isSyncing = false,
   userEmail,
   monthlyBudget = 0,
   wallets,
@@ -135,13 +146,17 @@ export function FinanceView({
   onSaveTransaction,
   onImportTransactions,
   onDeleteTransaction,
+  onInitAndSyncSheets,
+  onSaveDebt,
+  onDeleteDebt,
+  onRecordRepayment,
 }: FinanceViewProps) {
   const walletOptions = useMemo(
     () => (wallets && wallets.length > 0 ? wallets : DEFAULT_WALLETS),
     [wallets]
   );
   const todayIso = formatIsoDate(new Date());
-  const [viewMode, setViewMode] = useState<'month' | 'year'>('month');
+  const [viewMode, setViewMode] = useState<'month' | 'year' | 'debt'>('month');
   const [monthKey, setMonthKey] = useState(() => getMonthKey(todayIso));
   const [selectedYear, setSelectedYear] = useState<number>(
     () => Number(todayIso.slice(0, 4)) || new Date().getFullYear()
@@ -594,9 +609,22 @@ export function FinanceView({
             >
               Tổng quan năm
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'debt'}
+              onClick={() => setViewMode('debt')}
+              className={`min-h-[24px] sm:min-h-[26px] px-2 sm:px-2.5 rounded text-[10.5px] sm:text-xs font-semibold transition-colors whitespace-nowrap ${
+                viewMode === 'debt'
+                  ? 'bg-white text-blue-700 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Sổ Vay Nợ
+            </button>
           </div>
 
-          {viewMode === 'month' ? (
+          {viewMode === 'month' && (
             <div className="flex items-center gap-0.5 rounded-md bg-white border border-slate-200 p-0.5">
               <button
                 type="button"
@@ -618,7 +646,9 @@ export function FinanceView({
                 <ChevronRight className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               </button>
             </div>
-          ) : (
+          )}
+
+          {viewMode === 'year' && (
             <div className="flex items-center gap-0.5 rounded-md bg-white border border-slate-200 p-0.5">
               <button
                 type="button"
@@ -643,29 +673,43 @@ export function FinanceView({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 ml-auto">
-          <button
-            type="button"
-            onClick={() => openTransferSheet('export')}
-            aria-label="Tải xuống hoặc nhập khoản thu chi"
-            className="min-h-[28px] sm:min-h-[30px] px-2 sm:px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] sm:text-xs font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap"
-          >
-            <Download className="h-3.5 w-3.5 text-blue-700" />
-            <span>Tải về</span>
-          </button>
+        {viewMode !== 'debt' && (
+          <div className="flex items-center gap-1.5 ml-auto">
+            <button
+              type="button"
+              onClick={() => openTransferSheet('export')}
+              aria-label="Tải xuống hoặc nhập khoản thu chi"
+              className="min-h-[28px] sm:min-h-[30px] px-2 sm:px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] sm:text-xs font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5 text-blue-700" />
+              <span>Tải về</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => openCreateSheet('expense')}
-            className="min-h-[28px] sm:min-h-[30px] px-2.5 py-1 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-[11px] sm:text-xs font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Ghi thu chi
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => openCreateSheet('expense')}
+              className="min-h-[28px] sm:min-h-[30px] px-2.5 py-1 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-[11px] sm:text-xs font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Ghi thu chi
+            </button>
+          </div>
+        )}
       </div>
 
-      {viewMode === 'year' ? (
+      {viewMode === 'debt' ? (
+        <DebtLedgerView
+          debts={debts}
+          repayments={debtRepayments}
+          wallets={wallets}
+          isLoading={isLoading}
+          isSyncing={isSyncing}
+          onInitAndSyncSheets={() => onInitAndSyncSheets?.()}
+          onSaveDebt={(debt, existing) => onSaveDebt?.(debt, existing)}
+          onDeleteDebt={(debt) => onDeleteDebt?.(debt)}
+          onRecordRepayment={(payload) => onRecordRepayment?.(payload)}
+        />
+      ) : viewMode === 'year' ? (
         <YearlyFinanceOverview
           summary={yearlySummary}
           isLoading={isLoading}

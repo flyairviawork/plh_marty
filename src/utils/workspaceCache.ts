@@ -2,6 +2,8 @@ import type {
   AccountProfile,
   ActiveTab,
   CalendarTask,
+  DebtRecord,
+  DebtRepayment,
   PersonalGoal,
   SheetIdsMap,
   Transaction,
@@ -29,6 +31,8 @@ export interface CachedWorkspaceSnapshot {
   transactions: Transaction[];
   tasks: CalendarTask[];
   goals: PersonalGoal[];
+  debts?: DebtRecord[];
+  debtRepayments?: DebtRepayment[];
   accountProfile: AccountProfile;
   lastSyncedAt: string | null;
   cachedAt: string;
@@ -73,6 +77,8 @@ export function saveWorkspaceCache(
     transactions: snapshot.transactions,
     tasks: snapshot.tasks,
     goals: snapshot.goals,
+    debts: snapshot.debts ?? [],
+    debtRepayments: snapshot.debtRepayments ?? [],
     accountProfile: snapshot.accountProfile,
     lastSyncedAt: snapshot.lastSyncedAt,
     cachedAt: new Date().toISOString(),
@@ -112,6 +118,8 @@ export function loadWorkspaceCache(
       transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
       tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
       goals: Array.isArray(parsed.goals) ? parsed.goals : [],
+      debts: Array.isArray(parsed.debts) ? parsed.debts : [],
+      debtRepayments: Array.isArray(parsed.debtRepayments) ? parsed.debtRepayments : [],
       accountProfile:
         parsed.accountProfile && typeof parsed.accountProfile === 'object'
           ? {

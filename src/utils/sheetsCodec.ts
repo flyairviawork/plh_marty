@@ -2,6 +2,9 @@ import type {
   AccountProfile,
   CalendarTask,
   CalendarViewMode,
+  DebtRecord,
+  DebtRepayment,
+  DebtStatus,
   GoalStatus,
   PersonalGoal,
   TaskColor,
@@ -15,6 +18,8 @@ export const TAB_NAMES = {
   CALENDAR: 'CongViec',
   GOALS: 'MucTieu',
   ACCOUNT: 'TaiKhoan',
+  DEBTS: 'VayNo',
+  DEBT_HISTORY: 'LichSuTraNo',
 } as const;
 
 export const FINANCE_HEADERS = [
@@ -57,6 +62,29 @@ export const GOALS_HEADERS = [
 ];
 
 export const ACCOUNT_HEADERS = ['Khoa', 'GiaTri', 'CapNhatLuc'];
+
+export const DEBTS_HEADERS = [
+  'id',
+  'ten_khoan_vay',
+  'chu_no',
+  'tong_vay',
+  'da_tra',
+  'con_lai',
+  'ngay_vay',
+  'muc_tra_hang_thang',
+  'ghi_chu',
+  'trang_thai',
+];
+
+export const DEBT_HISTORY_HEADERS = [
+  'id',
+  'vay_id',
+  'ngay_tra',
+  'so_tien',
+  'phuong_thuc',
+  'ghi_chu',
+  'da_ghi_thu_chi',
+];
 
 export const DEFAULT_WALLETS = ['Chuyển khoản', 'Tiền mặt', 'Ví điện tử', 'Thẻ tín dụng'];
 
@@ -454,3 +482,130 @@ export function serializeAccountProfileRows(profile: AccountProfile): string[][]
     ['useManualEssentialMonthly', useManualEssential ? 'TRUE' : 'FALSE', ts],
   ];
 }
+
+export function parseDebtStatus(raw: unknown, conLai: number): DebtStatus {
+  const val = String(raw ?? '').trim().toLowerCase();
+  if (
+    val === 'đã tất toán' ||
+    val === 'da tat toan' ||
+    val === 'settled' ||
+    val === 'paid' ||
+    val === 'hoàn thành' ||
+    val === 'hoan thanh'
+  ) {
+    return 'Đã tất toán';
+  }
+  if (conLai <= 0) {
+    return 'Đã tất toán';
+  }
+  return 'Đang trả';
+}
+
+export function parseDebtsRows(rows: string[][], todayIso: string): DebtRecord[] {
+  if (!rows || rows.length <= 1) return [];
+  const results: DebtRecord[] = [];
+
+  for (let i = 1; i < rows.length; i++) {
+    const row = rows[i] || [];
+    const isEmpty = row.every((cell) => !String(cell ?? '').trim());
+    if (isEmpty) continue;
+
+    const rowIndex = i + 1;
+    const id = String(row[0] ?? '').trim() || `row_vn_${rowIndex}`;
+    const tenKhoanVay = String(row[1] ?? '').trim() || 'Khoản vay chưa đặt tên';
+    const chuNo = String(row[2] ?? '').trim() || 'Không rõ';
+    const tongVay = Math.max(0, Math.round(parseSheetNumber(row[3])));
+    const daTra = Math.max(0, Math.round(parseSheetNumber(row[4])));
+    const hasExplicitConLai = String(row[5] ?? '').trim() !== '';
+    const conLai = hasExplicitConLai
+      ? Math.max(0, Math.round(parseSheetNumber(row[5])))
+      : Math.max(0, tongVay - daTra);
+    const ngayVay = normalizeSheetDate(row[6], todayIso);
+    const mucTraHangThang = Math.max(0, Math.round(parseSheetNumber(row[7])));
+    const ghiChu = String(row[8] ?? '').trim();
+    const trangThai = parseDebtStatus(row[9], conLai);
+
+    results.push({
+      id,
+      rowIndex,
+      tenKhoanVay,
+      chuNo,
+      tongVay,
+      daTra,
+      conLai,
+      ngayVay,
+      mucTraHangThang,
+      ghiChu,
+      trangThai,
+    });
+  }
+
+  return results;
+}
+
+export function serializeDebtRow(debt: Omit<DebtRecord, 'rowIndex'>): (string | number)[] {
+  const tongVay = Math.max(0, Math.round(debt.tongVay));
+  const daTra = Math.max(0, Math.round(debt.daTra));
+  const conLai = Math.max(0, Math.round(debt.conLai));
+  const trangThai: DebtStatus = conLai <= 0 ? 'Đã tất toán' : debt.trangThai;
+  return [
+    debt.id,
+    debt.tenKhoanVay.trim(),
+    debt.chuNo.trim(),
+    tongVay,
+    daTra,
+    conLai,
+    debt.ngayVay,
+    Math.max(0, Math.round(debt.mucTraHangThang)),
+    debt.ghiChu.trim(),
+    trangThai,
+  ];
+}
+
+export function parseDebtRepaymentsRows(rows: string[][], todayIso: string): DebtRepayment[] {
+  if (!rows || rows.length <= 1) return [];
+  const results: DebtRepayment[] = [];
+
+  for (let i = 1; i < rows.length; i++) {
+    const row = rows[i] || [];
+    const isEmpty = row.every((cell) => !String(cell ?? '').trim());
+    if (isEmpty) continue;
+
+    const rowIndex = i + 1;
+    const id = String(row[0] ?? '').trim() || `row_tn_${rowIndex}`;
+    const vayId = String(row[1] ?? '').trim();
+    const ngayTra = normalizeSheetDate(row[2], todayIso);
+    const soTien = Math.max(0, Math.round(parseSheetNumber(row[3])));
+    const phuongThuc = String(row[4] ?? '').trim() || 'Chuyển khoản';
+    const ghiChu = String(row[5] ?? '').trim();
+    const daGhiThuChi = parseSheetBoolean(row[6]);
+
+    results.push({
+      id,
+      rowIndex,
+      vayId,
+      ngayTra,
+      soTien,
+      phuongThuc,
+      ghiChu,
+      daGhiThuChi,
+    });
+  }
+
+  return results;
+}
+
+export function serializeDebtRepaymentRow(
+  rep: Omit<DebtRepayment, 'rowIndex'>
+): (string | number)[] {
+  return [
+    rep.id,
+    rep.vayId,
+    rep.ngayTra,
+    Math.max(0, Math.round(rep.soTien)),
+    rep.phuongThuc.trim() || 'Chuyển khoản',
+    rep.ghiChu.trim(),
+    rep.daGhiThuChi ? 'TRUE' : 'FALSE',
+  ];
+}
+
