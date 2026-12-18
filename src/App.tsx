@@ -47,6 +47,14 @@ import {
 import { formatVnd } from './utils/domainMath';
 import { formatGoogleAuthError } from './utils/authErrors';
 import { DEFAULT_ACCOUNT_PROFILE, TAB_NAMES } from './utils/sheetsCodec';
+import {
+  clearLastActiveTab,
+  clearWorkspaceCache,
+  loadLastActiveTab,
+  loadWorkspaceCache,
+  saveLastActiveTab,
+  saveWorkspaceCache,
+} from './utils/workspaceCache';
 import { SignedOutLanding } from './components/SignedOutLanding';
 import { SheetSetupScreen } from './components/SheetSetupScreen';
 import { FinanceView } from './components/FinanceView';
@@ -139,16 +147,37 @@ export default function App() {
     }, 3200);
   }, []);
 
-  const handleAuthError = useCallback((err: unknown): boolean => {
-    if (err instanceof AuthExpiredError) {
-      clearCachedToken();
-      setToken(null);
-      setNeedsAuth(true);
-      setAuthNotice(err.message);
-      return true;
-    }
-    return false;
-  }, []);
+  // Remember user's active tab on this device so returning from home screen reopens the exact screen
+  const handleSelectTab = useCallback(
+    (tab: ActiveTab) => {
+      setActiveTab(tab);
+      if (user?.email) {
+        saveLastActiveTab(user.email, tab);
+      }
+    },
+    [user?.email]
+  );
+
+  const handleAuthError = useCallback(
+    (err: unknown): boolean => {
+      if (err instanceof AuthExpiredError) {
+        clearCachedToken();
+        setToken(null);
+        // Stay inside the workspace if the user is signed in and has data loaded;
+        // prompt inline 1-tap reconnect for the same Google account instead of kicking them out.
+        if (spreadsheetId) {
+          setSyncError(null);
+          showToast('Phiên đồng bộ Google Sheets tạm hết hạn. Nhấn "Kết nối lại" để tiếp tục.');
+        } else {
+          setNeedsAuth(true);
+          setAuthNotice(err.message);
+        }
+        return true;
+      }
+      return false;
+    },
+    [spreadsheetId, showToast]
+  );
 
   // Subscribe to Firebase auth state
   useEffect(() => {
@@ -165,6 +194,35 @@ export default function App() {
         setHasDiscoveredSheet(false);
         setNeedsAuth(true);
         setIsCheckingAuth(false);
+      },
+      (returningUser) => {
+        // Firebase Auth kept the user signed in across mobile home-screen / PWA reload,
+        // while the in-memory OAuth access token was cleared by the browser.
+        setUser(returningUser);
+        setToken(null);
+
+        const cached = loadWorkspaceCache(returningUser.email);
+        if (cached) {
+          setSpreadsheetId(cached.spreadsheetId);
+          setSpreadsheetTitle(cached.spreadsheetTitle);
+          setSpreadsheetUrl(cached.spreadsheetUrl);
+          setSheetIds(cached.sheetIds);
+          setTransactions(cached.transactions);
+          setTasks(cached.tasks);
+          setGoals(cached.goals);
+          setAccountProfile(cached.accountProfile);
+          setLastSyncedAt(cached.lastSyncedAt);
+          setHasDiscoveredSheet(true);
+
+          const savedTab = loadLastActiveTab(returningUser.email);
+          hasAppliedDefaultTabRef.current = true;
+          setActiveTab(savedTab ?? cached.accountProfile.defaultTab);
+          setNeedsAuth(false);
+        } else {
+          setHasDiscoveredSheet(false);
+          setNeedsAuth(true);
+        }
+        setIsCheckingAuth(false);
       }
     );
     return unsubscribe;
@@ -178,18 +236,34 @@ export default function App() {
       setSyncError(null);
       try {
         const data = await fetchWorkspaceData(activeToken, targetSheetId);
+        const syncedTime = formatTimeNow();
         setTransactions(data.transactions);
         setTasks(data.tasks);
         setGoals(data.goals);
         setAccountProfile(data.accountProfile);
         if (!hasAppliedDefaultTabRef.current) {
           hasAppliedDefaultTabRef.current = true;
-          setActiveTab(data.accountProfile.defaultTab);
+          const savedTab = loadLastActiveTab(user?.email);
+          setActiveTab(savedTab ?? data.accountProfile.defaultTab);
         }
         setSheetIds(data.sheetIds);
         setSpreadsheetTitle(data.spreadsheetTitle);
         setSpreadsheetUrl(data.spreadsheetUrl);
-        setLastSyncedAt(formatTimeNow());
+        setLastSyncedAt(syncedTime);
+
+        if (user?.email) {
+          saveWorkspaceCache(user.email, {
+            spreadsheetId: targetSheetId,
+            spreadsheetTitle: data.spreadsheetTitle,
+            spreadsheetUrl: data.spreadsheetUrl,
+            sheetIds: data.sheetIds,
+            transactions: data.transactions,
+            tasks: data.tasks,
+            goals: data.goals,
+            accountProfile: data.accountProfile,
+            lastSyncedAt: syncedTime,
+          });
+        }
       } catch (err) {
         if (!handleAuthError(err)) {
           setSyncError(
@@ -203,7 +277,7 @@ export default function App() {
         setIsInitialDataLoad(false);
       }
     },
-    [handleAuthError]
+    [handleAuthError, user?.email]
   );
 
   // Auto-discover user's spreadsheet after sign-in
@@ -297,37 +371,55 @@ export default function App() {
   useEffect(() => {
     if (!autoSyncEnabled || needsAuth || !token || !spreadsheetId) return;
 
+    let resumeTimer: number | null = null;
     const handleVisibility = () => {
       if (document.visibilityState === 'visible' && !isMutating) {
-        void loadFromSheet(token, spreadsheetId, false);
+        // Brief delay lets Android reconnect Wi-Fi/5G after returning from the home screen
+        if (resumeTimer !== null) window.clearTimeout(resumeTimer);
+        resumeTimer = window.setTimeout(() => {
+          if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+            void loadFromSheet(token, spreadsheetId, false);
+          }
+        }, 450);
       }
     };
 
     const intervalId = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && !isMutating) {
+      if (document.visibilityState === 'visible' && !isMutating && navigator.onLine !== false) {
         void loadFromSheet(token, spreadsheetId, false);
       }
     }, 45_000);
 
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
+      if (resumeTimer !== null) window.clearTimeout(resumeTimer);
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [autoSyncEnabled, needsAuth, token, spreadsheetId, isMutating, loadFromSheet]);
 
-  const handleLogin = async () => {
+  const handleLogin = async (forceAccountSelect = false) => {
     setIsLoggingIn(true);
     setAuthNotice(null);
     try {
-      const result = await googleSignIn();
+      const result = await googleSignIn({
+        forceAccountSelect,
+        loginHint: forceAccountSelect ? null : user?.email ?? null,
+      });
       if (result) {
-        hasAppliedDefaultTabRef.current = false;
-        setHasDiscoveredSheet(false);
+        const isSameAccount = Boolean(user?.email && result.user.email === user.email);
         setUser(result.user);
         setToken(result.accessToken);
         setNeedsAuth(false);
-        setSpreadsheetId(null);
+
+        if (isSameAccount && spreadsheetId) {
+          await loadFromSheet(result.accessToken, spreadsheetId, false);
+          showToast('Đã kết nối lại và đồng bộ Google Sheets.');
+        } else {
+          hasAppliedDefaultTabRef.current = false;
+          setHasDiscoveredSheet(false);
+          setSpreadsheetId(null);
+        }
       }
     } catch (err) {
       console.error('Login failed:', err);
@@ -341,7 +433,7 @@ export default function App() {
     setIsLoggingIn(true);
     setSyncError(null);
     try {
-      const result = await googleSignIn();
+      const result = await googleSignIn({ forceAccountSelect: true });
       if (result) {
         hasAppliedDefaultTabRef.current = false;
         setHasDiscoveredSheet(false);
@@ -369,14 +461,17 @@ export default function App() {
     setSyncError(null);
     try {
       const prevEmail = user?.email;
-      const result = await googleSignIn();
+      const result = await googleSignIn({
+        forceAccountSelect: false,
+        loginHint: prevEmail ?? null,
+      });
       if (result) {
         setUser(result.user);
         setToken(result.accessToken);
         setNeedsAuth(false);
         if (result.user.email === prevEmail && spreadsheetId) {
           await loadFromSheet(result.accessToken, spreadsheetId, false);
-          showToast('Đã làm mới phiên đăng nhập và đồng bộ dữ liệu.');
+          showToast('Đã kết nối lại và đồng bộ dữ liệu.');
         } else {
           hasAppliedDefaultTabRef.current = false;
           setHasDiscoveredSheet(false);
@@ -396,8 +491,41 @@ export default function App() {
     }
   };
 
+  const ensureActiveToken = useCallback(async (): Promise<string | null> => {
+    if (token) return token;
+    setIsLoggingIn(true);
+    setSyncError(null);
+    try {
+      const result = await googleSignIn({
+        forceAccountSelect: false,
+        loginHint: user?.email ?? null,
+      });
+      if (result) {
+        setUser(result.user);
+        setToken(result.accessToken);
+        setNeedsAuth(false);
+        return result.accessToken;
+      }
+      return null;
+    } catch (err) {
+      console.error('Inline reconnect failed:', err);
+      setSyncError(formatGoogleAuthError(err));
+      return null;
+    } finally {
+      setIsLoggingIn(false);
+    }
+  }, [token, user?.email]);
+
+  const handleManualSync = async () => {
+    if (!spreadsheetId) return;
+    const activeToken = await ensureActiveToken();
+    if (!activeToken) return;
+    await loadFromSheet(activeToken, spreadsheetId, false);
+  };
+
   const handleClearLocalSheetCache = () => {
     clearSavedSheetId(user?.email);
+    clearWorkspaceCache(user?.email);
     hasAppliedDefaultTabRef.current = false;
     setHasDiscoveredSheet(true);
     setSpreadsheetId(null);
@@ -409,7 +537,10 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    const emailToClear = user?.email;
     await logout();
+    clearWorkspaceCache(emailToClear);
+    clearLastActiveTab(emailToClear);
     hasAppliedDefaultTabRef.current = false;
     setHasDiscoveredSheet(false);
     setUser(null);
@@ -445,7 +576,7 @@ export default function App() {
 
   // --- Confirmed Sheet Setup & Switching ---
   const requestCreateNewSheet = () => {
-    if (!token || !user) return;
+    if (!user) return;
     setConfirmDialog({
       title: 'Tạo Google Sheet mới trong Google Drive?',
       description:
@@ -456,20 +587,22 @@ export default function App() {
         `4 trang tính sẽ được tạo: ${TAB_NAMES.FINANCE}, ${TAB_NAMES.CALENDAR}, ${TAB_NAMES.GOALS}, ${TAB_NAMES.ACCOUNT}`,
       ],
       onConfirm: async () => {
-        const created = await createAppSpreadsheet(token);
+        const activeToken = await ensureActiveToken();
+        if (!activeToken) return;
+        const created = await createAppSpreadsheet(activeToken);
         saveSheetId(user.email, created.spreadsheetId);
         setSpreadsheetId(created.spreadsheetId);
         setSpreadsheetTitle(created.title);
         setSpreadsheetUrl(created.spreadsheetUrl);
         setSheetIds(created.sheetIds);
-        await loadFromSheet(token, created.spreadsheetId, true);
+        await loadFromSheet(activeToken, created.spreadsheetId, true);
         showToast('Đã tạo và kết nối Google Sheet mới.');
       },
     });
   };
 
   const requestConnectExistingSheet = (targetId: string) => {
-    if (!token || !user) return;
+    if (!user) return;
     setConfirmDialog({
       title: 'Kết nối với Google Sheet đã chọn?',
       description:
@@ -477,13 +610,15 @@ export default function App() {
       confirmLabel: 'Xác nhận kết nối',
       details: [`Spreadsheet ID: ${targetId}`],
       onConfirm: async () => {
-        const info = await ensureSpreadsheetTabs(token, targetId);
+        const activeToken = await ensureActiveToken();
+        if (!activeToken) return;
+        const info = await ensureSpreadsheetTabs(activeToken, targetId);
         saveSheetId(user.email, info.spreadsheetId);
         setSpreadsheetId(info.spreadsheetId);
         setSpreadsheetTitle(info.title);
         setSpreadsheetUrl(info.spreadsheetUrl);
         setSheetIds(info.sheetIds);
-        await loadFromSheet(token, info.spreadsheetId, true);
+        await loadFromSheet(activeToken, info.spreadsheetId, true);
         showToast('Đã kết nối và đồng bộ Google Sheet.');
       },
     });
@@ -494,7 +629,7 @@ export default function App() {
     tx: Omit<Transaction, 'rowIndex'>,
     existing?: Transaction
   ) => {
-    if (!token || !spreadsheetId) return;
+    if (!spreadsheetId) return;
     const sign = tx.type === 'income' ? '+' : '-';
     const typeLabel = tx.type === 'income' ? 'Thu nhập' : 'Chi tiêu';
 
@@ -509,22 +644,24 @@ export default function App() {
         `Ngày: ${tx.date} · ${tx.paymentMethod}${tx.note ? ` · ${tx.note}` : ''}`,
       ],
       onConfirm: async () => {
+        const activeToken = await ensureActiveToken();
+        if (!activeToken) return;
         if (existing) {
-          await updateTransactionInSheet(token, spreadsheetId, {
+          await updateTransactionInSheet(activeToken, spreadsheetId, {
             ...tx,
             rowIndex: existing.rowIndex,
           });
         } else {
-          await appendTransactionToSheet(token, spreadsheetId, tx);
+          await appendTransactionToSheet(activeToken, spreadsheetId, tx);
         }
-        await loadFromSheet(token, spreadsheetId, false);
+        await loadFromSheet(activeToken, spreadsheetId, false);
         showToast(existing ? 'Đã cập nhật giao dịch lên Google Sheet.' : 'Đã thêm giao dịch vào Google Sheet.');
       },
     });
   };
 
   const requestDeleteTransaction = (tx: Transaction) => {
-    if (!token || !spreadsheetId) return;
+    if (!spreadsheetId) return;
     const sheetId = sheetIds.ThuChi;
     if (typeof sheetId !== 'number') {
       setSyncError('Không tìm thấy mã trang tính ThuChi. Vui lòng nhấn Đồng bộ lại.');
@@ -541,8 +678,10 @@ export default function App() {
         `Ngày: ${tx.date}${tx.note ? ` · ${tx.note}` : ''}`,
       ],
       onConfirm: async () => {
-        await deleteSheetRow(token, spreadsheetId, sheetId, tx.rowIndex);
-        await loadFromSheet(token, spreadsheetId, false);
+        const activeToken = await ensureActiveToken();
+        if (!activeToken) return;
+        await deleteSheetRow(activeToken, spreadsheetId, sheetId, tx.rowIndex);
+        await loadFromSheet(activeToken, spreadsheetId, false);
         showToast('Đã xóa giao dịch khỏi Google Sheet.');
       },
     });
@@ -553,7 +692,7 @@ export default function App() {
     task: Omit<CalendarTask, 'rowIndex'>,
     existing?: CalendarTask
   ) => {
-    if (!token || !spreadsheetId) return;
+    if (!spreadsheetId) return;
     setConfirmDialog({
       title: existing ? 'Cập nhật công việc trên Google Sheet?' : 'Thêm công việc vào Google Sheet?',
       description: existing
@@ -567,22 +706,24 @@ export default function App() {
         }`,
       ],
       onConfirm: async () => {
+        const activeToken = await ensureActiveToken();
+        if (!activeToken) return;
         if (existing) {
-          await updateTaskInSheet(token, spreadsheetId, {
+          await updateTaskInSheet(activeToken, spreadsheetId, {
             ...task,
             rowIndex: existing.rowIndex,
           });
         } else {
-          await appendTaskToSheet(token, spreadsheetId, task);
+          await appendTaskToSheet(activeToken, spreadsheetId, task);
         }
-        await loadFromSheet(token, spreadsheetId, false);
+        await loadFromSheet(activeToken, spreadsheetId, false);
         showToast(existing ? 'Đã cập nhật lịch việc lên Google Sheet.' : 'Đã lưu công việc vào Google Sheet.');
       },
     });
   };
 
   const requestToggleTaskComplete = (task: CalendarTask) => {
-    if (!token || !spreadsheetId) return;
+    if (!spreadsheetId) return;
     const nextDone = !task.completed;
     setConfirmDialog({
       title: nextDone ? 'Đánh dấu hoàn thành công việc?' : 'Mở lại công việc này?',
@@ -593,19 +734,21 @@ export default function App() {
         `Trạng thái mới: ${nextDone ? 'Đã hoàn thành' : 'Chưa hoàn thành'}`,
       ],
       onConfirm: async () => {
-        await updateTaskInSheet(token, spreadsheetId, {
+        const activeToken = await ensureActiveToken();
+        if (!activeToken) return;
+        await updateTaskInSheet(activeToken, spreadsheetId, {
           ...task,
           completed: nextDone,
           updatedAt: new Date().toISOString(),
         });
-        await loadFromSheet(token, spreadsheetId, false);
+        await loadFromSheet(activeToken, spreadsheetId, false);
         showToast(nextDone ? 'Đã đánh dấu hoàn thành trên Sheet.' : 'Đã mở lại công việc trên Sheet.');
       },
     });
   };
 
   const requestDeleteTask = (task: CalendarTask) => {
-    if (!token || !spreadsheetId) return;
+    if (!spreadsheetId) return;
     const sheetId = sheetIds.CongViec;
     if (typeof sheetId !== 'number') {
       setSyncError('Không tìm thấy mã trang tính CongViec. Vui lòng nhấn Đồng bộ lại.');
@@ -622,8 +765,10 @@ export default function App() {
         `Ngày: ${task.date}${task.allDay ? ' · Cả ngày' : ` · ${task.startTime} – ${task.endTime}`}`,
       ],
       onConfirm: async () => {
-        await deleteSheetRow(token, spreadsheetId, sheetId, task.rowIndex);
-        await loadFromSheet(token, spreadsheetId, false);
+        const activeToken = await ensureActiveToken();
+        if (!activeToken) return;
+        await deleteSheetRow(activeToken, spreadsheetId, sheetId, task.rowIndex);
+        await loadFromSheet(activeToken, spreadsheetId, false);
         showToast('Đã xóa công việc khỏi Google Sheet.');
       },
     });
@@ -634,7 +779,7 @@ export default function App() {
     goal: Omit<PersonalGoal, 'rowIndex'>,
     existing?: PersonalGoal
   ) => {
-    if (!token || !spreadsheetId) return;
+    if (!spreadsheetId) return;
     setConfirmDialog({
       title: existing ? 'Cập nhật mục tiêu trên Google Sheet?' : 'Thêm mục tiêu vào Google Sheet?',
       description: existing
@@ -646,22 +791,24 @@ export default function App() {
         `Tiến độ: ${goal.currentValue} / ${goal.targetValue} ${goal.unit}`,
       ],
       onConfirm: async () => {
+        const activeToken = await ensureActiveToken();
+        if (!activeToken) return;
         if (existing) {
-          await updateGoalInSheet(token, spreadsheetId, {
+          await updateGoalInSheet(activeToken, spreadsheetId, {
             ...goal,
             rowIndex: existing.rowIndex,
           });
         } else {
-          await appendGoalToSheet(token, spreadsheetId, goal);
+          await appendGoalToSheet(activeToken, spreadsheetId, goal);
         }
-        await loadFromSheet(token, spreadsheetId, false);
+        await loadFromSheet(activeToken, spreadsheetId, false);
         showToast(existing ? 'Đã cập nhật mục tiêu lên Google Sheet.' : 'Đã thêm mục tiêu vào Google Sheet.');
       },
     });
   };
 
   const requestQuickIncrementGoal = (goal: PersonalGoal, delta: number) => {
-    if (!token || !spreadsheetId) return;
+    if (!spreadsheetId) return;
     const nextValue = Math.min(goal.targetValue, goal.currentValue + delta);
     const nextStatus = nextValue >= goal.targetValue ? 'completed' : goal.status;
 
@@ -674,20 +821,22 @@ export default function App() {
         `Thay đổi: ${goal.currentValue} → ${nextValue} / ${goal.targetValue} ${goal.unit}`,
       ],
       onConfirm: async () => {
-        await updateGoalInSheet(token, spreadsheetId, {
+        const activeToken = await ensureActiveToken();
+        if (!activeToken) return;
+        await updateGoalInSheet(activeToken, spreadsheetId, {
           ...goal,
           currentValue: nextValue,
           status: nextStatus,
           updatedAt: new Date().toISOString(),
         });
-        await loadFromSheet(token, spreadsheetId, false);
+        await loadFromSheet(activeToken, spreadsheetId, false);
         showToast('Đã cập nhật tiến độ mục tiêu lên Google Sheet.');
       },
     });
   };
 
   const requestDeleteGoal = (goal: PersonalGoal) => {
-    if (!token || !spreadsheetId) return;
+    if (!spreadsheetId) return;
     const sheetId = sheetIds.MucTieu;
     if (typeof sheetId !== 'number') {
       setSyncError('Không tìm thấy mã trang tính MucTieu. Vui lòng nhấn Đồng bộ lại.');
@@ -704,8 +853,10 @@ export default function App() {
         `Tiến độ hiện tại: ${goal.currentValue} / ${goal.targetValue} ${goal.unit}`,
       ],
       onConfirm: async () => {
-        await deleteSheetRow(token, spreadsheetId, sheetId, goal.rowIndex);
-        await loadFromSheet(token, spreadsheetId, false);
+        const activeToken = await ensureActiveToken();
+        if (!activeToken) return;
+        await deleteSheetRow(activeToken, spreadsheetId, sheetId, goal.rowIndex);
+        await loadFromSheet(activeToken, spreadsheetId, false);
         showToast('Đã xóa mục tiêu khỏi Google Sheet.');
       },
     });
@@ -713,7 +864,7 @@ export default function App() {
 
   // --- Confirmed Account Profile Mutations ---
   const requestSaveAccountProfile = (nextProfile: AccountProfile) => {
-    if (!token || !spreadsheetId) return;
+    if (!spreadsheetId) return;
     const defaultTabLabels: Record<AccountProfile['defaultTab'], string> = {
       calendar: 'Lịch công việc',
       finance: 'Thu chi cá nhân',
@@ -732,8 +883,10 @@ export default function App() {
         `Nguồn tiền (${nextProfile.wallets.length}): ${nextProfile.wallets.join(', ')}`,
       ],
       onConfirm: async () => {
-        await saveAccountProfileToSheet(token, spreadsheetId, nextProfile);
-        await loadFromSheet(token, spreadsheetId, false);
+        const activeToken = await ensureActiveToken();
+        if (!activeToken) return;
+        await saveAccountProfileToSheet(activeToken, spreadsheetId, nextProfile);
+        await loadFromSheet(activeToken, spreadsheetId, false);
         showToast('Đã lưu cấu hình tài khoản lên Google Sheet.');
       },
     });
@@ -749,11 +902,13 @@ export default function App() {
     );
   }
 
-  if (needsAuth || !user || !token) {
+  if (needsAuth || !user || (!token && !spreadsheetId)) {
     return (
       <>
         <SignedOutLanding
-          onSignIn={handleLogin}
+          onSignIn={() => void handleLogin(false)}
+          onSwitchAccount={user ? () => void handleLogin(true) : undefined}
+          returningUserEmail={user?.email ?? null}
           isSigningIn={isLoggingIn}
           notice={authNotice}
         />
@@ -846,7 +1001,7 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => handleSelectTab(item.id)}
                 className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 transition-colors ${
                   isActive
                     ? 'bg-blue-50 text-blue-800'
@@ -863,12 +1018,14 @@ export default function App() {
         <div className="p-4 border-t border-slate-100 space-y-2.5">
           <button
             type="button"
-            onClick={() => void loadFromSheet(token, spreadsheetId, false)}
-            disabled={isSyncing}
+            onClick={() => void handleManualSync()}
+            disabled={isSyncing || isLoggingIn}
             className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin text-blue-700' : ''}`} />
-            {isSyncing ? 'Đang đồng bộ...' : 'Đồng bộ 2 chiều'}
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${isSyncing || isLoggingIn ? 'animate-spin text-blue-700' : ''}`}
+            />
+            {isSyncing ? 'Đang đồng bộ...' : token ? 'Đồng bộ 2 chiều' : 'Kết nối lại Sheet'}
           </button>
 
           {spreadsheetUrl && (
@@ -903,34 +1060,40 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Mobile Compact Sticky Top Bar (52px height — total sticky with bottom nav <= 13.5% of mobile viewport) */}
-      <header className="lg:hidden sticky top-0 z-30 h-[52px] bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 flex items-center justify-between gap-3">
+      {/* Mobile Compact Sticky Top Bar (46px height — total sticky with 54px bottom nav = 100px <= 12% of mobile viewport) */}
+      <header className="lg:hidden sticky top-0 z-30 h-[46px] bg-white/95 backdrop-blur-md border-b border-slate-200 px-3 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <img
             src={`${import.meta.env.BASE_URL}assets/aistudio/navbar-logo-2x_11117baa.png`}
             alt="PLH-Marty"
             referrerPolicy="no-referrer"
-            className="h-8 w-auto object-contain shrink-0"
+            className="h-7 w-auto object-contain shrink-0"
           />
-          <h1 className="font-display text-base font-extrabold text-slate-900 truncate">
+          <h1 className="font-display text-[15px] font-extrabold text-slate-900 truncate">
             {activeNav.pageTitle}
           </h1>
         </div>
         <button
           type="button"
-          onClick={() => void loadFromSheet(token, spreadsheetId, false)}
-          disabled={isSyncing}
+          onClick={() => void handleManualSync()}
+          disabled={isSyncing || isLoggingIn}
           aria-label="Đồng bộ dữ liệu 2 chiều với Google Sheets"
-          className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-60"
+          className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-60 transition-colors ${
+            token
+              ? 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+              : 'bg-blue-700 hover:bg-blue-800 text-white'
+          }`}
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin text-blue-700' : ''}`} />
-          Đồng bộ
+          <RefreshCw
+            className={`h-3.5 w-3.5 ${isSyncing || isLoggingIn ? 'animate-spin' : ''}`}
+          />
+          {token ? 'Đồng bộ' : 'Kết nối lại'}
         </button>
       </header>
 
       {/* Main Content Area */}
-      <main className="flex-1 lg:pl-64 pb-20 lg:pb-10">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 py-5 sm:py-7 space-y-5">
+      <main className="flex-1 lg:pl-64 pb-[68px] lg:pb-10">
+        <div className="mx-auto max-w-6xl px-2.5 sm:px-6 lg:px-8 py-2.5 sm:py-6 space-y-3 sm:space-y-5">
           {/* Desktop Page Heading */}
           <div className="hidden lg:flex items-baseline justify-between gap-4 border-b border-slate-200/80 pb-4">
             <div>
@@ -949,16 +1112,37 @@ export default function App() {
             </div>
           </div>
 
+          {/* Inline 1-tap same-account reconnect banner when returning from phone home screen */}
+          {!token && (
+            <div
+              role="status"
+              className="rounded-xl bg-blue-50 border border-blue-200 px-3 py-2 flex items-center justify-between gap-2.5 text-xs text-blue-950"
+            >
+              <span className="leading-snug min-w-0">
+                Đang hiển thị bản lưu gần nhất ({user.email}). Chạm để tiếp tục đồng bộ Google
+                Sheets.
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleRefreshSession()}
+                disabled={isLoggingIn}
+                className="min-h-[34px] px-3 py-1 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 disabled:opacity-60"
+              >
+                {isLoggingIn ? 'Đang kết nối...' : 'Kết nối lại'}
+              </button>
+            </div>
+          )}
+
           {syncError && (
             <div
               role="alert"
-              className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 flex items-center justify-between gap-3 text-sm text-rose-800"
+              className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2.5 flex items-center justify-between gap-2.5 text-xs sm:text-sm text-rose-800"
             >
               <span>{syncError}</span>
               <button
                 type="button"
-                onClick={() => void loadFromSheet(token, spreadsheetId, false)}
-                className="min-h-[36px] px-3 py-1 rounded-lg bg-white border border-rose-200 text-xs font-semibold text-rose-700 hover:bg-rose-100 whitespace-nowrap shrink-0"
+                onClick={() => void handleManualSync()}
+                className="min-h-[34px] px-3 py-1 rounded-lg bg-white border border-rose-200 text-xs font-semibold text-rose-700 hover:bg-rose-100 whitespace-nowrap shrink-0"
               >
                 Thử lại
               </button>
@@ -1014,9 +1198,11 @@ export default function App() {
                 goals: goals.length,
               }}
               onToggleAutoSync={setAutoSyncEnabled}
-              onSyncNow={() => {
-                void loadFromSheet(token, spreadsheetId, false);
-                listAppSpreadsheets(token)
+              onSyncNow={async () => {
+                const activeToken = await ensureActiveToken();
+                if (!activeToken) return;
+                void loadFromSheet(activeToken, spreadsheetId, false);
+                listAppSpreadsheets(activeToken)
                   .then((files) => setDriveFiles(files))
                   .catch(() => {});
               }}
@@ -1044,12 +1230,12 @@ export default function App() {
         </div>
       </main>
 
-      {/* Mobile Fixed Bottom Tab Bar (60px height — thumb reach zone) */}
+      {/* Mobile Fixed Bottom Tab Bar (54px height — compact thumb reach zone) */}
       <nav
         aria-label="Thanh điều hướng di động"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe"
       >
-        <div className="grid grid-cols-5 h-[60px]">
+        <div className="grid grid-cols-5 h-[54px]">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -1057,13 +1243,13 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`flex flex-col items-center justify-center gap-1 transition-colors ${
+                onClick={() => handleSelectTab(item.id)}
+                className={`flex flex-col items-center justify-center gap-0.5 transition-colors ${
                   isActive ? 'text-blue-700' : 'text-slate-500 hover:text-slate-900'
                 }`}
               >
-                <Icon className="h-5 w-5" strokeWidth={isActive ? 2.4 : 1.9} />
-                <span className="text-[11px] font-semibold tracking-tight leading-none whitespace-nowrap">
+                <Icon className="h-[18px] w-[18px]" strokeWidth={isActive ? 2.4 : 1.9} />
+                <span className="text-[10px] font-semibold tracking-tight leading-none whitespace-nowrap">
                   {item.label}
                 </span>
               </button>
@@ -1077,7 +1263,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 rounded-xl bg-slate-900 text-white px-4 py-2.5 text-xs font-semibold shadow-lg whitespace-nowrap"
+          className="fixed bottom-16 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 rounded-xl bg-slate-900 text-white px-3.5 py-2 text-xs font-semibold shadow-lg max-w-[92vw] truncate"
         >
           {toastMessage}
         </div>

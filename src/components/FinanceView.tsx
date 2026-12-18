@@ -175,47 +175,49 @@ export function FinanceView({
   const categoriesForForm = formType === 'expense' ? EXPENSE_CATEGORIES : INCOME_CATEGORIES;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-3 sm:space-y-6">
       {/* Month selector + primary Add CTA */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 rounded-xl bg-white border border-slate-200 p-1">
+      <div className="flex items-center justify-between gap-2 sm:gap-3">
+        <div className="flex items-center gap-0.5 sm:gap-1 rounded-xl bg-white border border-slate-200 p-0.5 sm:p-1">
           <button
             type="button"
             onClick={() => setMonthKey((m) => shiftMonthKey(m, -1))}
             aria-label="Tháng trước"
-            className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+            className="flex h-8 w-8 sm:h-10 sm:w-10 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
           >
-            <ChevronLeft className="h-5 w-5" />
+            <ChevronLeft className="h-4 w-4 sm:h-5 sm:w-5" />
           </button>
-          <span className="px-3 text-sm font-semibold text-slate-900 whitespace-nowrap tabular-nums">
+          <span className="px-2 sm:px-3 text-xs sm:text-sm font-semibold text-slate-900 whitespace-nowrap tabular-nums">
             {monthLabel}
           </span>
           <button
             type="button"
             onClick={() => setMonthKey((m) => shiftMonthKey(m, 1))}
             aria-label="Tháng sau"
-            className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+            className="flex h-8 w-8 sm:h-10 sm:w-10 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
           >
-            <ChevronRight className="h-5 w-5" />
+            <ChevronRight className="h-4 w-4 sm:h-5 sm:w-5" />
           </button>
         </div>
 
         <button
           type="button"
           onClick={() => openCreateSheet('expense')}
-          className="min-h-[44px] px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold transition-colors inline-flex items-center gap-2 whitespace-nowrap"
+          className="min-h-[36px] sm:min-h-[44px] px-3 sm:px-4 py-1.5 sm:py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-semibold transition-colors inline-flex items-center gap-1.5 sm:gap-2 whitespace-nowrap"
         >
           <Plus className="h-4 w-4" />
           Ghi thu chi
         </button>
       </div>
 
-      {/* 3-card Summary Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
-        <div className="rounded-2xl bg-white border border-slate-200 p-4 sm:p-5">
-          <p className="text-xs font-medium text-slate-500">Số dư {monthLabel.toLowerCase()}</p>
+      {/* Compact 2-row mobile / 3-column desktop Summary Grid */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-4">
+        <div className="col-span-2 sm:col-span-1 rounded-xl sm:rounded-2xl bg-white border border-slate-200 px-3 py-2.5 sm:p-5 flex items-baseline justify-between sm:block gap-2">
+          <p className="text-[11px] sm:text-xs font-medium text-slate-500">
+            Số dư {monthLabel.toLowerCase()}
+          </p>
           <p
-            className={`mt-1.5 font-display text-2xl font-extrabold tabular-nums ${
+            className={`sm:mt-1.5 font-display text-lg sm:text-2xl font-extrabold tabular-nums truncate ${
               summary.netBalance >= 0 ? 'text-slate-900' : 'text-rose-700'
             }`}
           >
@@ -224,22 +226,22 @@ export function FinanceView({
           </p>
         </div>
 
-        <div className="rounded-2xl bg-white border border-slate-200 p-4 sm:p-5">
-          <div className="flex items-center justify-between">
-            <p className="text-xs font-medium text-slate-500">Tổng thu nhập</p>
-            <ArrowDownLeft className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+        <div className="rounded-xl sm:rounded-2xl bg-white border border-slate-200 px-3 py-2 sm:p-5">
+          <div className="flex items-center justify-between gap-1">
+            <p className="text-[11px] sm:text-xs font-medium text-slate-500 truncate">Thu nhập</p>
+            <ArrowDownLeft className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-emerald-600 shrink-0" aria-hidden="true" />
           </div>
-          <p className="mt-1.5 font-display text-2xl font-extrabold text-emerald-700 tabular-nums">
+          <p className="mt-0.5 sm:mt-1.5 font-display text-base sm:text-2xl font-extrabold text-emerald-700 tabular-nums truncate">
             +{formatVnd(summary.totalIncome)}
           </p>
         </div>
 
-        <div className="rounded-2xl bg-white border border-slate-200 p-4 sm:p-5">
-          <div className="flex items-center justify-between">
-            <p className="text-xs font-medium text-slate-500">Tổng chi tiêu</p>
-            <ArrowUpRight className="h-4 w-4 text-rose-600" aria-hidden="true" />
+        <div className="rounded-xl sm:rounded-2xl bg-white border border-slate-200 px-3 py-2 sm:p-5">
+          <div className="flex items-center justify-between gap-1">
+            <p className="text-[11px] sm:text-xs font-medium text-slate-500 truncate">Chi tiêu</p>
+            <ArrowUpRight className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-rose-600 shrink-0" aria-hidden="true" />
           </div>
-          <p className="mt-1.5 font-display text-2xl font-extrabold text-rose-700 tabular-nums">
+          <p className="mt-0.5 sm:mt-1.5 font-display text-base sm:text-2xl font-extrabold text-rose-700 tabular-nums truncate">
             -{formatVnd(summary.totalExpense)}
           </p>
         </div>
@@ -251,22 +253,20 @@ export function FinanceView({
         const isOverBudget = summary.totalExpense > monthlyBudget;
         const remaining = monthlyBudget - summary.totalExpense;
         return (
-          <div className="rounded-2xl bg-white border border-slate-200 p-4 sm:p-5 space-y-2.5">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <div className="text-xs font-semibold text-slate-800">
-                Hạn mức chi tiêu {monthLabel.toLowerCase()}
-                {isOverBudget && (
-                  <span className="text-rose-700"> · Vượt ngân sách</span>
-                )}
+          <div className="rounded-xl sm:rounded-2xl bg-white border border-slate-200 px-3 py-2.5 sm:p-5 space-y-1.5 sm:space-y-2.5">
+            <div className="flex flex-wrap items-baseline justify-between gap-1.5">
+              <div className="text-[11px] sm:text-xs font-semibold text-slate-800">
+                Hạn mức {monthLabel.toLowerCase()}
+                {isOverBudget && <span className="text-rose-700"> · Vượt ngân sách</span>}
               </div>
-              <div className="text-xs text-slate-600 tabular-nums">
+              <div className="text-[11px] sm:text-xs text-slate-600 tabular-nums">
                 <span className={`font-bold ${isOverBudget ? 'text-rose-700' : 'text-slate-900'}`}>
                   {formatVnd(summary.totalExpense)}
                 </span>{' '}
                 / {formatVnd(monthlyBudget)} ({usedPercent}%)
               </div>
             </div>
-            <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+            <div className="h-1.5 sm:h-2 w-full rounded-full bg-slate-100 overflow-hidden">
               <div
                 className={`h-full rounded-full transition-all duration-200 ${
                   isOverBudget
@@ -278,7 +278,7 @@ export function FinanceView({
                 style={{ width: `${Math.min(100, Math.max(2, usedPercent))}%` }}
               />
             </div>
-            <p className="text-xs text-slate-500 tabular-nums">
+            <p className="text-[11px] sm:text-xs text-slate-500 tabular-nums">
               {isOverBudget
                 ? `Đã chi vượt hạn mức ${formatVnd(Math.abs(remaining))}.`
                 : `Còn lại ${formatVnd(remaining)} trong hạn mức tháng này.`}
@@ -288,11 +288,11 @@ export function FinanceView({
       })()}
 
       {/* Main 2-column responsive body on Desktop, stacked on Mobile */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 sm:gap-6 items-start">
         {/* Left/Main: Filters + Transactions list */}
-        <div className="lg:col-span-8 space-y-4">
-          <div className="flex flex-col sm:flex-row gap-3">
-            <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl shrink-0">
+        <div className="lg:col-span-8 space-y-2.5 sm:space-y-4">
+          <div className="flex flex-col sm:flex-row gap-2 sm:gap-3">
+            <div className="grid grid-cols-3 sm:flex items-center gap-0.5 sm:gap-1 p-0.5 sm:p-1 bg-slate-200/70 rounded-lg sm:rounded-xl shrink-0">
               {(
                 [
                   { id: 'all', label: 'Tất cả' },
@@ -304,7 +304,7 @@ export function FinanceView({
                   key={item.id}
                   type="button"
                   onClick={() => setTypeFilter(item.id)}
-                  className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  className={`min-h-[32px] sm:min-h-[38px] px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-md sm:rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                     typeFilter === item.id
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -317,7 +317,7 @@ export function FinanceView({
 
             <div className="relative flex-1">
               <Search
-                className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"
                 aria-hidden="true"
               />
               <input
@@ -326,49 +326,49 @@ export function FinanceView({
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Tìm theo danh mục, ghi chú..."
                 aria-label="Tìm kiếm giao dịch"
-                className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                className="w-full min-h-[38px] sm:min-h-[44px] rounded-xl border border-slate-200 bg-white pl-9 pr-3 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
               />
             </div>
           </div>
 
           {isLoading ? (
-            <div className="rounded-2xl bg-white border border-slate-200 p-5 space-y-4">
+            <div className="rounded-xl sm:rounded-2xl bg-white border border-slate-200 p-4 sm:p-5 space-y-3 sm:space-y-4">
               {[1, 2, 3].map((i) => (
-                <div key={i} className="animate-pulse flex items-center justify-between gap-4">
-                  <div className="flex items-center gap-3">
-                    <div className="h-10 w-10 rounded-xl bg-slate-200" />
-                    <div className="space-y-2">
-                      <div className="h-4 w-36 rounded bg-slate-200" />
-                      <div className="h-3 w-24 rounded bg-slate-100" />
+                <div key={i} className="animate-pulse flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <div className="h-8 w-8 sm:h-10 sm:w-10 rounded-lg sm:rounded-xl bg-slate-200" />
+                    <div className="space-y-1.5">
+                      <div className="h-3.5 w-32 rounded bg-slate-200" />
+                      <div className="h-3 w-20 rounded bg-slate-100" />
                     </div>
                   </div>
-                  <div className="h-4 w-24 rounded bg-slate-200" />
+                  <div className="h-3.5 w-20 rounded bg-slate-200" />
                 </div>
               ))}
             </div>
           ) : groupedByDate.length === 0 ? (
-            <div className="rounded-2xl bg-white border border-slate-200 px-6 py-12 text-center">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-500">
-                <Wallet className="h-6 w-6" />
+            <div className="rounded-xl sm:rounded-2xl bg-white border border-slate-200 px-5 py-8 sm:py-12 text-center">
+              <div className="mx-auto flex h-10 w-10 sm:h-12 sm:w-12 items-center justify-center rounded-xl sm:rounded-2xl bg-slate-100 text-slate-500">
+                <Wallet className="h-5 w-5 sm:h-6 sm:w-6" />
               </div>
-              <h3 className="mt-4 font-display text-base font-bold text-slate-900">
+              <h3 className="mt-3 sm:mt-4 font-display text-sm sm:text-base font-bold text-slate-900">
                 Chưa có giao dịch nào trong {monthLabel.toLowerCase()}
               </h3>
-              <p className="mt-1.5 text-sm text-slate-500 max-w-sm mx-auto">
+              <p className="mt-1 text-xs sm:text-sm text-slate-500 max-w-sm mx-auto">
                 Thêm khoản thu hoặc chi đầu tiên trên điện thoại, hoặc nhập trực tiếp vào tab ThuChi
                 trong Google Sheet rồi nhấn Đồng bộ.
               </p>
               <button
                 type="button"
                 onClick={() => openCreateSheet('expense')}
-                className="mt-5 min-h-[44px] px-5 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold transition-colors inline-flex items-center gap-2"
+                className="mt-4 sm:mt-5 min-h-[40px] sm:min-h-[44px] px-4 sm:px-5 py-2 sm:py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-semibold transition-colors inline-flex items-center gap-2"
               >
                 <Plus className="h-4 w-4" />
                 Thêm giao dịch đầu tiên
               </button>
             </div>
           ) : (
-            <div className="space-y-4">
+            <div className="space-y-2.5 sm:space-y-4">
               {groupedByDate.map(([dateIso, items]) => {
                 const dayNet = items.reduce(
                   (acc, t) => acc + (t.type === 'income' ? t.amount : -t.amount),
@@ -377,13 +377,13 @@ export function FinanceView({
                 return (
                   <section
                     key={dateIso}
-                    className="rounded-2xl bg-white border border-slate-200 overflow-hidden"
+                    className="rounded-xl sm:rounded-2xl bg-white border border-slate-200 overflow-hidden"
                   >
-                    <div className="flex items-center justify-between px-4 sm:px-5 py-2.5 bg-slate-50/80 border-b border-slate-100">
-                      <h3 className="text-xs font-semibold text-slate-700">
+                    <div className="flex items-center justify-between px-3 sm:px-5 py-1.5 sm:py-2.5 bg-slate-50/80 border-b border-slate-100">
+                      <h3 className="text-[11px] sm:text-xs font-semibold text-slate-700">
                         {formatDateHeading(dateIso)}
                       </h3>
-                      <span className="text-xs font-medium text-slate-500 tabular-nums">
+                      <span className="text-[11px] sm:text-xs font-medium text-slate-500 tabular-nums">
                         {dayNet >= 0 ? '+' : ''}
                         {formatVnd(dayNet)}
                       </span>
@@ -393,31 +393,31 @@ export function FinanceView({
                       {items.map((tx) => (
                         <li
                           key={tx.id}
-                          className="flex items-center justify-between gap-3 px-4 sm:px-5 py-3.5 hover:bg-slate-50/60 transition-colors"
+                          className="flex items-center justify-between gap-2 sm:gap-3 px-3 sm:px-5 py-2 sm:py-3 hover:bg-slate-50/60 transition-colors"
                         >
                           <button
                             type="button"
                             onClick={() => openEditSheet(tx)}
-                            className="flex-1 min-w-0 flex items-center gap-3 text-left"
+                            className="flex-1 min-w-0 flex items-center gap-2.5 sm:gap-3 text-left"
                           >
                             <div
-                              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                              className={`flex h-8 w-8 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-lg sm:rounded-xl ${
                                 tx.type === 'income'
                                   ? 'bg-emerald-50 text-emerald-700'
                                   : 'bg-rose-50 text-rose-700'
                               }`}
                             >
                               {tx.type === 'income' ? (
-                                <ArrowDownLeft className="h-5 w-5" />
+                                <ArrowDownLeft className="h-4 w-4 sm:h-5 sm:w-5" />
                               ) : (
-                                <ArrowUpRight className="h-5 w-5" />
+                                <ArrowUpRight className="h-4 w-4 sm:h-5 sm:w-5" />
                               )}
                             </div>
                             <div className="min-w-0">
-                              <p className="text-sm font-semibold text-slate-900 truncate">
+                              <p className="text-[13px] sm:text-sm font-semibold text-slate-900 truncate leading-snug">
                                 {tx.note || tx.category}
                               </p>
-                              <p className="text-xs text-slate-500 mt-0.5 truncate">
+                              <p className="text-[11px] sm:text-xs text-slate-500 truncate leading-snug">
                                 {tx.category}
                                 <span aria-hidden="true"> · </span>
                                 {tx.paymentMethod}
@@ -425,9 +425,9 @@ export function FinanceView({
                             </div>
                           </button>
 
-                          <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
                             <span
-                              className={`text-sm font-bold tabular-nums whitespace-nowrap ${
+                              className={`text-[13px] sm:text-sm font-bold tabular-nums whitespace-nowrap ${
                                 tx.type === 'income' ? 'text-emerald-700' : 'text-rose-700'
                               }`}
                             >
@@ -446,7 +446,7 @@ export function FinanceView({
                               type="button"
                               onClick={() => onDeleteTransaction(tx)}
                               aria-label={`Xóa giao dịch ${tx.note || tx.category}`}
-                              className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition-colors"
+                              className="flex h-8 w-8 sm:h-10 sm:w-10 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition-colors"
                             >
                               <Trash2 className="h-4 w-4" />
                             </button>
@@ -462,31 +462,31 @@ export function FinanceView({
         </div>
 
         {/* Right column: Category Breakdown */}
-        <aside className="lg:col-span-4 rounded-2xl bg-white border border-slate-200 p-5 space-y-4">
+        <aside className="lg:col-span-4 rounded-xl sm:rounded-2xl bg-white border border-slate-200 p-3.5 sm:p-5 space-y-2.5 sm:space-y-4">
           <div>
-            <h2 className="font-display text-base font-bold text-slate-900">
+            <h2 className="font-display text-sm sm:text-base font-bold text-slate-900">
               Cơ cấu chi tiêu tháng {monthNum}
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5">
               Tỷ trọng theo từng danh mục chi tiêu
             </p>
           </div>
 
           {summary.expenseCategories.length === 0 ? (
-            <p className="text-sm text-slate-500 py-4">
+            <p className="text-xs sm:text-sm text-slate-500 py-2 sm:py-4">
               Chưa có khoản chi tiêu nào trong tháng này để thống kê.
             </p>
           ) : (
-            <div className="space-y-3.5">
+            <div className="space-y-2.5 sm:space-y-3.5">
               {summary.expenseCategories.map((item) => (
-                <div key={item.category} className="space-y-1.5">
-                  <div className="flex items-baseline justify-between gap-2 text-xs">
+                <div key={item.category} className="space-y-1 sm:space-y-1.5">
+                  <div className="flex items-baseline justify-between gap-2 text-[11px] sm:text-xs">
                     <span className="font-medium text-slate-800 truncate">{item.category}</span>
                     <span className="text-slate-600 tabular-nums whitespace-nowrap">
                       {formatVnd(item.amount)} · {item.percentage}%
                     </span>
                   </div>
-                  <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                  <div className="h-1.5 sm:h-2 w-full rounded-full bg-slate-100 overflow-hidden">
                     <div
                       className="h-full rounded-full bg-blue-600 transition-all duration-200"
                       style={{ width: `${Math.max(4, Math.min(100, item.percentage))}%` }}

@@ -1,9 +1,11 @@
 import { initializeApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
   getAuth,
-  signInWithPopup,
   GoogleAuthProvider,
   onAuthStateChanged,
+  setPersistence,
+  signInWithPopup,
   User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -16,19 +18,43 @@ export const SCOPES = [
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 
-const provider = new GoogleAuthProvider();
-SCOPES.forEach((scope) => provider.addScope(scope));
-provider.setCustomParameters({
-  prompt: 'select_account',
+// Keep Firebase user identity persisted across mobile PWA backgrounding/reloads.
+void setPersistence(auth, browserLocalPersistence).catch(() => {
+  // Ignore on restricted storage environments
 });
 
 let isSigningIn = false;
 // Access token is kept strictly in memory (never localStorage or sessionStorage).
 let cachedAccessToken: string | null = null;
 
+function createGoogleProvider(options?: {
+  forceAccountSelect?: boolean;
+  loginHint?: string | null;
+}): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  SCOPES.forEach((scope) => provider.addScope(scope));
+
+  const customParams: Record<string, string> = {};
+  if (options?.forceAccountSelect) {
+    customParams.prompt = 'select_account';
+  } else {
+    const hint = options?.loginHint ?? auth.currentUser?.email ?? null;
+    if (hint) {
+      customParams.login_hint = hint;
+    }
+  }
+
+  if (Object.keys(customParams).length > 0) {
+    provider.setCustomParameters(customParams);
+  }
+
+  return provider;
+}
+
 export const initAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
-  onAuthFailure?: () => void
+  onAuthFailure?: () => void,
+  onNeedsTokenRefresh?: (user: User) => void
 ) => {
   return onAuthStateChanged(auth, (user: User | null) => {
     if (user) {
@@ -36,7 +62,11 @@ export const initAuth = (
         onAuthSuccess?.(user, cachedAccessToken);
       } else if (!isSigningIn) {
         cachedAccessToken = null;
-        onAuthFailure?.();
+        if (onNeedsTokenRefresh) {
+          onNeedsTokenRefresh(user);
+        } else {
+          onAuthFailure?.();
+        }
       }
     } else {
       cachedAccessToken = null;
@@ -45,17 +75,25 @@ export const initAuth = (
   });
 };
 
+export interface GoogleSignInOptions {
+  forceAccountSelect?: boolean;
+  loginHint?: string | null;
+}
+
 /**
  * Uses signInWithPopup across both desktop and mobile (including installed Android/iOS PWAs).
- * Cross-origin signInWithRedirect silently fails on Chrome 115+ and Safari 16.4+ due to
- * third-party storage partitioning when hosted on GitHub Pages (*.github.io vs *.firebaseapp.com).
+ * Uses `login_hint` for the already signed-in user by default so returning from the home screen
+ * reconnects the exact same account instead of forcing a different account picker.
  */
-export const googleSignIn = async (): Promise<{
+export const googleSignIn = async (
+  options?: GoogleSignInOptions
+): Promise<{
   user: User;
   accessToken: string;
 } | null> => {
   try {
     isSigningIn = true;
+    const provider = createGoogleProvider(options);
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
