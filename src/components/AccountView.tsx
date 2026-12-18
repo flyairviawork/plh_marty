@@ -278,7 +278,7 @@ export function AccountView({
                 type="number"
                 inputMode="numeric"
                 min="0"
-                step="100000"
+                step="1"
                 value={monthlyBudgetInput}
                 onChange={(e) => {
                   setMonthlyBudgetInput(e.target.value);

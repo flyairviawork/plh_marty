@@ -1116,7 +1116,7 @@ export function FinanceView({
               type="number"
               inputMode="numeric"
               min="1"
-              step="1000"
+              step="1"
               required
               value={formAmount}
               onChange={(e) => {
@@ -1304,7 +1304,7 @@ export function FinanceView({
               type="number"
               inputMode="numeric"
               min="0"
-              step="100000"
+              step="1"
               value={initialFundInput}
               onChange={(e) => {
                 setInitialFundInput(e.target.value);
@@ -1385,7 +1385,7 @@ export function FinanceView({
                   type="number"
                   inputMode="numeric"
                   min="1"
-                  step="100000"
+                  step="1"
                   value={manualEssentialInput}
                   onChange={(e) => {
                     setManualEssentialInput(e.target.value);
