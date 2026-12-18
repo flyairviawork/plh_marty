@@ -979,21 +979,21 @@ export default function App() {
 
   return (
     <div className="min-h-dvh bg-slate-50 text-slate-900 flex flex-col lg:flex-row">
-      {/* Desktop Left Navigation Sidebar */}
-      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-slate-200 z-30">
-        <div className="h-16 px-5 flex items-center gap-2.5 border-b border-slate-100">
+      {/* Desktop Compact Left Navigation Sidebar */}
+      <aside className="hidden lg:flex lg:w-52 lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-slate-200 z-30">
+        <div className="h-12 px-3 flex items-center gap-2 border-b border-slate-100">
           <img
             src={`${import.meta.env.BASE_URL}assets/aistudio/navbar-logo-2x_11117baa.png`}
             alt="PLH-Marty"
             referrerPolicy="no-referrer"
-            className="h-10 w-auto object-contain shrink-0"
+            className="h-7 w-auto object-contain shrink-0"
           />
-          <span className="font-display text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap">
+          <span className="font-display text-sm font-extrabold tracking-tight text-slate-900 whitespace-nowrap">
             PLH-Marty
           </span>
         </div>
 
-        <nav className="flex-1 p-4 space-y-1.5" aria-label="Điều hướng chính">
+        <nav className="flex-1 p-2 space-y-0.5" aria-label="Điều hướng chính">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -1002,50 +1002,50 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => handleSelectTab(item.id)}
-                className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 transition-colors ${
+                className={`w-full min-h-[34px] px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors ${
                   isActive
                     ? 'bg-blue-50 text-blue-800'
                     : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
                 }`}
               >
-                <Icon className="h-5 w-5 shrink-0" />
+                <Icon className="h-4 w-4 shrink-0" />
                 <span className="whitespace-nowrap">{item.label}</span>
               </button>
             );
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-100 space-y-2.5">
+        <div className="p-2 border-t border-slate-100 space-y-1.5">
           <button
             type="button"
             onClick={() => void handleManualSync()}
             disabled={isSyncing || isLoggingIn}
-            className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+            className="w-full min-h-[32px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-800 inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60"
           >
             <RefreshCw
-              className={`h-3.5 w-3.5 ${isSyncing || isLoggingIn ? 'animate-spin text-blue-700' : ''}`}
+              className={`h-3 w-3 ${isSyncing || isLoggingIn ? 'animate-spin text-blue-700' : ''}`}
             />
             {isSyncing ? 'Đang đồng bộ...' : token ? 'Đồng bộ 2 chiều' : 'Kết nối lại Sheet'}
           </button>
 
           {spreadsheetUrl && (
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-2 gap-1">
               <a
                 href={spreadsheetUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-h-[38px] px-2.5 py-1.5 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap"
+                className="min-h-[28px] px-2 py-1 rounded-md text-[11px] font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap"
               >
-                Mở Sheet
-                <ExternalLink className="h-3.5 w-3.5" />
+                Sheet
+                <ExternalLink className="h-3 w-3" />
               </a>
               <a
                 href="https://drive.google.com/drive/my-drive"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-h-[38px] px-2.5 py-1.5 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap"
+                className="min-h-[28px] px-2 py-1 rounded-md text-[11px] font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap"
               >
-                <FolderOpen className="h-3.5 w-3.5 text-blue-700" />
+                <FolderOpen className="h-3 w-3 text-blue-700" />
                 Drive
               </a>
             </div>
@@ -1053,23 +1053,23 @@ export default function App() {
 
           <PWAInstallButton variant="card" />
 
-          <p className="text-[11px] text-slate-400 text-center truncate px-1">
+          <p className="text-[10px] text-slate-400 text-center truncate px-1">
             {accountProfile.displayName || user.displayName || user.email}
             {lastSyncedAt ? ` · ${lastSyncedAt}` : ''}
           </p>
         </div>
       </aside>
 
-      {/* Mobile Compact Sticky Top Bar (46px height — total sticky with 54px bottom nav = 100px <= 12% of mobile viewport) */}
-      <header className="lg:hidden sticky top-0 z-30 h-[46px] bg-white/95 backdrop-blur-md border-b border-slate-200 px-3 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
+      {/* Mobile Ultra-Slim Sticky Top Bar (38px height — total sticky with 46px bottom nav = 84px < 10% viewport) */}
+      <header className="lg:hidden sticky top-0 z-30 h-[38px] bg-white/95 backdrop-blur-md border-b border-slate-200 px-2 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
           <img
             src={`${import.meta.env.BASE_URL}assets/aistudio/navbar-logo-2x_11117baa.png`}
             alt="PLH-Marty"
             referrerPolicy="no-referrer"
-            className="h-7 w-auto object-contain shrink-0"
+            className="h-5 w-auto object-contain shrink-0"
           />
-          <h1 className="font-display text-[15px] font-extrabold text-slate-900 truncate">
+          <h1 className="font-display text-[13px] font-extrabold text-slate-900 truncate">
             {activeNav.pageTitle}
           </h1>
         </div>
@@ -1078,55 +1078,52 @@ export default function App() {
           onClick={() => void handleManualSync()}
           disabled={isSyncing || isLoggingIn}
           aria-label="Đồng bộ dữ liệu 2 chiều với Google Sheets"
-          className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-60 transition-colors ${
+          className={`min-h-[26px] px-2 py-0.5 rounded-md text-[10.5px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-60 transition-colors ${
             token
               ? 'bg-slate-100 hover:bg-slate-200 text-slate-800'
               : 'bg-blue-700 hover:bg-blue-800 text-white'
           }`}
         >
           <RefreshCw
-            className={`h-3.5 w-3.5 ${isSyncing || isLoggingIn ? 'animate-spin' : ''}`}
+            className={`h-3 w-3 ${isSyncing || isLoggingIn ? 'animate-spin' : ''}`}
           />
           {token ? 'Đồng bộ' : 'Kết nối lại'}
         </button>
       </header>
 
       {/* Main Content Area */}
-      <main className="flex-1 lg:pl-64 pb-[68px] lg:pb-10">
-        <div className="mx-auto max-w-6xl px-2.5 sm:px-6 lg:px-8 py-2.5 sm:py-6 space-y-3 sm:space-y-5">
-          {/* Desktop Page Heading */}
-          <div className="hidden lg:flex items-baseline justify-between gap-4 border-b border-slate-200/80 pb-4">
-            <div>
-              <h1 className="font-display text-2xl font-extrabold text-slate-900">
-                {activeNav.pageTitle}
-              </h1>
-              <p className="text-xs text-slate-500 mt-1">
-                {spreadsheetTitle}
-                {lastSyncedAt && (
-                  <>
-                    <span aria-hidden="true"> · </span>
-                    <span className="tabular-nums">Cập nhật lúc {lastSyncedAt}</span>
-                  </>
-                )}
-              </p>
-            </div>
+      <main className="flex-1 lg:pl-52 pb-[52px] lg:pb-6">
+        <div className="mx-auto max-w-7xl px-1.5 sm:px-4 py-1.5 sm:py-3 space-y-1.5 sm:space-y-2.5">
+          {/* Desktop Ultra-Slim Page Heading */}
+          <div className="hidden lg:flex items-baseline justify-between gap-3 border-b border-slate-200/80 pb-1.5">
+            <h1 className="font-display text-base font-extrabold text-slate-900">
+              {activeNav.pageTitle}
+            </h1>
+            <p className="text-[11px] text-slate-500">
+              {spreadsheetTitle}
+              {lastSyncedAt && (
+                <>
+                  <span aria-hidden="true"> · </span>
+                  <span className="tabular-nums">Cập nhật {lastSyncedAt}</span>
+                </>
+              )}
+            </p>
           </div>
 
           {/* Inline 1-tap same-account reconnect banner when returning from phone home screen */}
           {!token && (
             <div
               role="status"
-              className="rounded-xl bg-blue-50 border border-blue-200 px-3 py-2 flex items-center justify-between gap-2.5 text-xs text-blue-950"
+              className="rounded-lg bg-blue-50 border border-blue-200 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] text-blue-950"
             >
-              <span className="leading-snug min-w-0">
-                Đang hiển thị bản lưu gần nhất ({user.email}). Chạm để tiếp tục đồng bộ Google
-                Sheets.
+              <span className="leading-snug min-w-0 truncate">
+                Bản lưu gần nhất ({user.email}) · Chạm để đồng bộ lại.
               </span>
               <button
                 type="button"
                 onClick={() => void handleRefreshSession()}
                 disabled={isLoggingIn}
-                className="min-h-[34px] px-3 py-1 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 disabled:opacity-60"
+                className="min-h-[26px] px-2.5 py-0.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-semibold whitespace-nowrap shrink-0 disabled:opacity-60"
               >
                 {isLoggingIn ? 'Đang kết nối...' : 'Kết nối lại'}
               </button>
@@ -1136,13 +1133,13 @@ export default function App() {
           {syncError && (
             <div
               role="alert"
-              className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2.5 flex items-center justify-between gap-2.5 text-xs sm:text-sm text-rose-800"
+              className="rounded-lg bg-rose-50 border border-rose-200 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] sm:text-xs text-rose-800"
             >
               <span>{syncError}</span>
               <button
                 type="button"
                 onClick={() => void handleManualSync()}
-                className="min-h-[34px] px-3 py-1 rounded-lg bg-white border border-rose-200 text-xs font-semibold text-rose-700 hover:bg-rose-100 whitespace-nowrap shrink-0"
+                className="min-h-[26px] px-2.5 py-0.5 rounded-md bg-white border border-rose-200 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 whitespace-nowrap shrink-0"
               >
                 Thử lại
               </button>
@@ -1230,12 +1227,12 @@ export default function App() {
         </div>
       </main>
 
-      {/* Mobile Fixed Bottom Tab Bar (54px height — compact thumb reach zone) */}
+      {/* Mobile Ultra-Slim Fixed Bottom Tab Bar (46px height) */}
       <nav
         aria-label="Thanh điều hướng di động"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe"
       >
-        <div className="grid grid-cols-5 h-[54px]">
+        <div className="grid grid-cols-5 h-[46px]">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -1248,8 +1245,8 @@ export default function App() {
                   isActive ? 'text-blue-700' : 'text-slate-500 hover:text-slate-900'
                 }`}
               >
-                <Icon className="h-[18px] w-[18px]" strokeWidth={isActive ? 2.4 : 1.9} />
-                <span className="text-[10px] font-semibold tracking-tight leading-none whitespace-nowrap">
+                <Icon className="h-4 w-4" strokeWidth={isActive ? 2.4 : 1.9} />
+                <span className="text-[9.5px] font-semibold tracking-tight leading-none whitespace-nowrap">
                   {item.label}
                 </span>
               </button>

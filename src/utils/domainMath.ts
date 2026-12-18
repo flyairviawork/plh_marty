@@ -257,3 +257,161 @@ export function computeGoalProgress(goal: PersonalGoal, todayIso: string): GoalP
     isOverdue,
   };
 }
+
+export interface YearWeekCell {
+  weekNumber: number; // 1..52 or 53 (ISO 8601)
+  year: number;
+  startDate: string; // Monday YYYY-MM-DD
+  endDate: string; // Sunday YYYY-MM-DD
+  dates: string[]; // 7 ISO dates Monday..Sunday
+  primaryMonth: number; // 1..12 (month of Thursday)
+  quarter: 1 | 2 | 3 | 4;
+  labelRange: string; // compact "DD/MM-DD/MM"
+  isMonthStart: boolean; // first week in this primaryMonth
+}
+
+function formatShortDayMonth(iso: string): string {
+  return `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+}
+
+/**
+ * Generates all ISO-8601 weeks (Monday–Sunday) belonging to a calendar year.
+ * Week 1 is the Monday–Sunday week containing Jan 4 (first Thursday of the year).
+ */
+export function getYearWeeks(year: number): YearWeekCell[] {
+  const jan4 = new Date(year, 0, 4);
+  const jan4Dow = jan4.getDay(); // 0=Sun..6=Sat
+  const offsetToMon = jan4Dow === 0 ? -6 : 1 - jan4Dow;
+  const firstMonday = new Date(year, 0, 4 + offsetToMon);
+
+  const weeks: YearWeekCell[] = [];
+  let seenMonth = 0;
+
+  for (let w = 0; w < 54; w++) {
+    const mon = new Date(firstMonday);
+    mon.setDate(firstMonday.getDate() + w * 7);
+
+    const thu = new Date(mon);
+    thu.setDate(mon.getDate() + 3);
+
+    // ISO-8601 rule: a week belongs to the year of its Thursday
+    if (thu.getFullYear() > year) break;
+
+    const dates = Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(mon);
+      d.setDate(mon.getDate() + i);
+      return formatIsoDate(d);
+    });
+
+    const primaryMonth = thu.getMonth() + 1;
+    const quarter = Math.ceil(primaryMonth / 3) as 1 | 2 | 3 | 4;
+    const startDate = dates[0];
+    const endDate = dates[6];
+    const isMonthStart = primaryMonth !== seenMonth;
+    seenMonth = primaryMonth;
+
+    weeks.push({
+      weekNumber: w + 1,
+      year,
+      startDate,
+      endDate,
+      dates,
+      primaryMonth,
+      quarter,
+      labelRange: `${formatShortDayMonth(startDate)}-${formatShortDayMonth(endDate)}`,
+      isMonthStart,
+    });
+  }
+
+  return weeks;
+}
+
+export interface YearWeekSummary extends YearWeekCell {
+  tasks: CalendarTask[];
+  totalTasks: number;
+  completedTasks: number;
+  pendingTasks: number;
+  isCurrentWeek: boolean;
+  isPastWeek: boolean;
+}
+
+export interface YearOverviewSummary {
+  year: number;
+  weeks: YearWeekSummary[];
+  totalWeeks: number;
+  currentWeekNumber: number | null;
+  totalTasks: number;
+  completedTasks: number;
+  busyWeeksCount: number;
+}
+
+/**
+ * Maps CalendarTasks into each ISO week of the given year for the Year-by-Weeks calendar view.
+ */
+export function summarizeYearWeeks(
+  year: number,
+  tasks: CalendarTask[],
+  todayIso: string
+): YearOverviewSummary {
+  const baseWeeks = getYearWeeks(year);
+  const tasksByDate = new Map<string, CalendarTask[]>();
+  for (const task of tasks) {
+    const list = tasksByDate.get(task.date) ?? [];
+    list.push(task);
+    tasksByDate.set(task.date, list);
+  }
+
+  let currentWeekNumber: number | null = null;
+  let yearTotalTasks = 0;
+  let yearCompletedTasks = 0;
+  let busyWeeksCount = 0;
+
+  const weeks: YearWeekSummary[] = baseWeeks.map((week) => {
+    const weekTasks: CalendarTask[] = [];
+    for (const iso of week.dates) {
+      const dayList = tasksByDate.get(iso);
+      if (dayList) weekTasks.push(...dayList);
+    }
+    weekTasks.sort((a, b) =>
+      a.date !== b.date
+        ? a.date.localeCompare(b.date)
+        : a.allDay === b.allDay
+        ? a.startTime.localeCompare(b.startTime)
+        : a.allDay
+        ? -1
+        : 1
+    );
+
+    const totalTasks = weekTasks.length;
+    const completedTasks = weekTasks.filter((t) => t.completed).length;
+    const pendingTasks = totalTasks - completedTasks;
+    const isCurrentWeek = todayIso >= week.startDate && todayIso <= week.endDate;
+    const isPastWeek = week.endDate < todayIso;
+
+    if (isCurrentWeek) currentWeekNumber = week.weekNumber;
+    yearTotalTasks += totalTasks;
+    yearCompletedTasks += completedTasks;
+    if (totalTasks > 0) busyWeeksCount += 1;
+
+    return {
+      ...week,
+      tasks: weekTasks,
+      totalTasks,
+      completedTasks,
+      pendingTasks,
+      isCurrentWeek,
+      isPastWeek,
+    };
+  });
+
+  return {
+    year,
+    weeks,
+    totalWeeks: weeks.length,
+    currentWeekNumber,
+    totalTasks: yearTotalTasks,
+    completedTasks: yearCompletedTasks,
+    busyWeeksCount,
+  };
+}
+

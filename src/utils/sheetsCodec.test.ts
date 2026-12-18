@@ -125,4 +125,10 @@ test('account profile round-trips wallets, budget, and default views cleanly', (
   assert.equal(parsed.defaultCalendarView, 'week');
   assert.deepEqual(parsed.wallets, ['Vietcombank', 'Tiền mặt', 'MoMo']);
   assert.equal(parsed.motto, 'Kỷ luật tạo nên tự do');
+
+  const yearRows = serializeAccountProfileRows({
+    ...parsed,
+    defaultCalendarView: 'year',
+  });
+  assert.equal(parseAccountProfileRows(yearRows).defaultCalendarView, 'year');
 });

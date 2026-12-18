@@ -358,7 +358,7 @@ export function serializeGoalRow(goal: Omit<PersonalGoal, 'rowIndex'>): (string 
 }
 
 const VALID_DEFAULT_TABS = ['calendar', 'finance', 'goals'] as const;
-const VALID_CAL_VIEWS: CalendarViewMode[] = ['day', '3day', 'week', 'month'];
+const VALID_CAL_VIEWS: CalendarViewMode[] = ['day', '3day', 'week', 'month', 'year'];
 
 export function parseAccountProfileRows(rows: string[][]): AccountProfile {
   const profile: AccountProfile = {

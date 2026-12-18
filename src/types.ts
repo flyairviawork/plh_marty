@@ -88,7 +88,7 @@ export interface WorkspaceData {
 }
 
 export type ActiveTab = 'finance' | 'calendar' | 'goals' | 'sync' | 'account';
-export type CalendarViewMode = 'day' | '3day' | 'week' | 'month';
+export type CalendarViewMode = 'day' | '3day' | 'week' | 'month' | 'year';
 
 export interface ConfirmDialogState {
   title: string;

@@ -5,8 +5,10 @@ import {
   computeMonthlyFinanceSummary,
   getMonthGridDates,
   getWeekDates,
+  getYearWeeks,
   layoutOverlappingTasks,
   shiftMonthKey,
+  summarizeYearWeeks,
 } from './domainMath';
 import type { CalendarTask, PersonalGoal, Transaction } from '../types';
 
@@ -144,3 +146,62 @@ test('computeGoalProgress handles percentages, completion, and overdue calculati
   assert.equal(overdueProgress.isOverdue, true);
   assert.equal(overdueProgress.daysLeft, -7);
 });
+
+test('getYearWeeks generates ISO-8601 Monday-Sunday weeks for 52-week and 53-week years', () => {
+  // 2026 starts on Thursday -> ISO 2026 has 53 weeks
+  const weeks2026 = getYearWeeks(2026);
+  assert.equal(weeks2026.length, 53);
+  assert.equal(weeks2026[0].weekNumber, 1);
+  assert.equal(weeks2026[0].startDate, '2025-12-29'); // Monday
+  assert.equal(weeks2026[0].endDate, '2026-01-04'); // Sunday
+  assert.equal(weeks2026[0].primaryMonth, 1);
+  assert.equal(weeks2026[0].quarter, 1);
+  assert.equal(weeks2026[52].weekNumber, 53);
+  assert.equal(weeks2026[52].startDate, '2026-12-28');
+  assert.equal(weeks2026[52].endDate, '2027-01-03');
+  assert.equal(weeks2026[52].quarter, 4);
+
+  // 2025 starts on Wednesday -> ISO 2025 has 52 weeks
+  const weeks2025 = getYearWeeks(2025);
+  assert.equal(weeks2025.length, 52);
+  assert.equal(weeks2025[0].startDate, '2024-12-30');
+  assert.equal(weeks2025[51].endDate, '2025-12-28');
+});
+
+test('summarizeYearWeeks aggregates tasks into weeks and detects current week', () => {
+  const baseTask: Omit<CalendarTask, 'id' | 'date' | 'completed'> = {
+    rowIndex: 2,
+    title: 'Công việc',
+    startTime: '09:00',
+    endTime: '10:00',
+    allDay: false,
+    color: 'blue',
+    priority: 'medium',
+    note: '',
+    updatedAt: '',
+  };
+
+  const tasks: CalendarTask[] = [
+    { ...baseTask, id: 't1', date: '2026-12-15', completed: true },
+    { ...baseTask, id: 't2', date: '2026-12-17', completed: false },
+    { ...baseTask, id: 't3', date: '2026-01-02', completed: false },
+  ];
+
+  const overview = summarizeYearWeeks(2026, tasks, '2026-12-17');
+  assert.equal(overview.totalWeeks, 53);
+  assert.equal(overview.currentWeekNumber, 51);
+  assert.equal(overview.totalTasks, 3);
+  assert.equal(overview.completedTasks, 1);
+  assert.equal(overview.busyWeeksCount, 2);
+
+  const w51 = overview.weeks.find((w) => w.weekNumber === 51)!;
+  assert.equal(w51.isCurrentWeek, true);
+  assert.equal(w51.totalTasks, 2);
+  assert.equal(w51.completedTasks, 1);
+  assert.equal(w51.pendingTasks, 1);
+
+  const w1 = overview.weeks[0];
+  assert.equal(w1.totalTasks, 1);
+  assert.equal(w1.isPastWeek, true);
+});
+
