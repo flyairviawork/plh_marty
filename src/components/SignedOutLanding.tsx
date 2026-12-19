@@ -1,16 +1,12 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowLeftRight,
-  CalendarDays,
   Check,
   Copy,
   Loader2,
-  ShieldCheck,
-  Target,
-  Wallet,
 } from 'lucide-react';
 import { getMobileAuthEnvironment } from '../utils/mobileAuthEnv';
+import { NsIcon } from './NsIcon';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface SignedOutLandingProps {
@@ -232,7 +228,7 @@ export function SignedOutLanding({
               <div className="divide-y divide-slate-100">
                 <div id="thu-chi" className="py-1.5 sm:py-2 first:pt-0 flex items-start gap-2.5 scroll-mt-14">
                   <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-emerald-50 text-emerald-700">
-                    <Wallet className="h-3.5 w-3.5" />
+                    <NsIcon name="wallet" className="h-4 w-4" />
                   </div>
                   <div>
                     <h3 className="text-xs font-semibold text-slate-900">
@@ -247,7 +243,7 @@ export function SignedOutLanding({
 
                 <div id="lich-viec" className="py-1.5 sm:py-2 flex items-start gap-2.5 scroll-mt-14">
                   <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-blue-50 text-blue-700">
-                    <CalendarDays className="h-3.5 w-3.5" />
+                    <NsIcon name="calendar-days" className="h-4 w-4" />
                   </div>
                   <div>
                     <h3 className="text-xs font-semibold text-slate-900">
@@ -262,7 +258,7 @@ export function SignedOutLanding({
 
                 <div id="muc-tieu" className="py-1.5 sm:py-2 flex items-start gap-2.5 scroll-mt-14">
                   <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-amber-50 text-amber-700">
-                    <Target className="h-3.5 w-3.5" />
+                    <NsIcon name="target" className="h-4 w-4" />
                   </div>
                   <div>
                     <h3 className="text-xs font-semibold text-slate-900">
@@ -277,7 +273,7 @@ export function SignedOutLanding({
 
                 <div id="dong-bo" className="pt-1.5 sm:pt-2 flex items-start gap-2.5">
                   <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-slate-100 text-slate-700">
-                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                    <NsIcon name="refresh-cw" className="h-4 w-4" />
                   </div>
                   <div>
                     <h3 className="text-xs font-semibold text-slate-900">
@@ -292,7 +288,7 @@ export function SignedOutLanding({
               </div>
 
               <div className="pt-1.5 border-t border-slate-100 flex items-center gap-1.5 text-[10px] sm:text-[11px] text-slate-500">
-                <ShieldCheck className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                <NsIcon name="shield-check" className="h-3.5 w-3.5 text-slate-400" />
                 <span>Không lưu dữ liệu lên máy chủ bên thứ ba — bạn toàn quyền sở hữu file Sheet.</span>
               </div>
             </div>

@@ -5,11 +5,17 @@ import {
   computeEmergencyFundRunway,
   isEmergencyFundCategory,
   isEssentialExpenseCategory,
+  isFamilyEssentialCategory,
+  isFixedDebtCategory,
+  isFlexibleGrowthCategory,
+  isOtherExpenseCategory,
+  isStupidCategory,
   type EmergencyFundOptions,
+  type ExpenseBlockId,
   type RunwayStatus,
 } from './domainMath';
 
-export type ExpenseBlockId = 'fixed_debt' | 'family_essential' | 'growth_obligation' | 'flexible_other';
+export type { ExpenseBlockId };
 
 export interface MonthlyTrendPoint {
   month: number; // 1..12
@@ -39,6 +45,8 @@ export interface YearlyCategoryRankRow {
   monthlyAverage: number;
   pctShare: number;
   isEmergencyFund: boolean;
+  isStupid: boolean;
+  isOtherWarning: boolean;
   blockId: ExpenseBlockId | 'emergency_fund';
   transactionCount: number;
 }
@@ -50,6 +58,11 @@ export interface YearlyFinancialInsights {
   fixedDebtAmount: number;
   fixedDebtToIncomePct: number | null;
   isFixedDebtWarning: boolean; // true when fixedDebt / totalIncome > 35%
+  stupidTotal: number;
+  stupidCount: number;
+  stupidPctOfLivingExpense: number;
+  otherExpensePctOfLivingExpense: number;
+  isOtherExpenseWarning: boolean; // true when Chi khác > 10% living expense
 }
 
 export interface YearlyFinanceSummary {
@@ -68,37 +81,43 @@ export interface YearlyFinanceSummary {
   yearlyEssentialMonthsCount: number;
   effectiveMonthlyEssential: number;
   isUsingManualEssential: boolean;
+  includeFixedDebtInSurvival: boolean;
+  targetMonths: number;
+  targetFundAmount: number;
+  amountNeededForTarget: number;
   runwayMonths: number | null;
   runwayStatus: RunwayStatus;
   runwayProgressPct: number;
   monthlySeries: MonthlyTrendPoint[];
   expenseBlocks: ExpenseBlockBreakdown[];
   categoryRankings: YearlyCategoryRankRow[];
+  stupidTransactions: Transaction[];
   insights: YearlyFinancialInsights;
 }
 
-const FIXED_DEBT_SET = new Set(['trả nợ nhà', 'trả góp xe']);
-const GROWTH_OBLIGATION_SET = new Set(['học tập', 'gia đình']);
-
 /**
- * Classifies an expense category into one of the 4 macro financial health blocks.
- * Backward-compatible with legacy categories (e.g., "Nhà ở & Điện nước", "Đi lại", "Sức khỏe", "Mua sắm").
+ * Classifies an expense category into one of the 4 standardized family financial blocks:
+ * 1. fixed_debt (Khối 1 - Nợ cố định)
+ * 2. family_essential (Khối 2 - Thiết yếu gia đình)
+ * 3. flexible_growth (Khối 3 - Linh hoạt & Phát triển)
+ * 4. warning_other (Khối 4 - Cảnh báo & Khác: STUPID + Chi khác + uncategorized)
+ * Plus separate `emergency_fund` (Trích quỹ dự phòng).
+ * Backward-compatible with all legacy categories.
  */
 export function classifyExpenseBlock(category: string): ExpenseBlockId | 'emergency_fund' {
   if (isEmergencyFundCategory(category)) {
     return 'emergency_fund';
   }
-  const normalized = category.trim().toLowerCase();
-  if (FIXED_DEBT_SET.has(normalized)) {
+  if (isFixedDebtCategory(category)) {
     return 'fixed_debt';
   }
-  if (isEssentialExpenseCategory(category)) {
+  if (isFamilyEssentialCategory(category)) {
     return 'family_essential';
   }
-  if (GROWTH_OBLIGATION_SET.has(normalized)) {
-    return 'growth_obligation';
+  if (isFlexibleGrowthCategory(category)) {
+    return 'flexible_growth';
   }
-  return 'flexible_other';
+  return 'warning_other';
 }
 
 function round1(value: number): number {
@@ -107,7 +126,7 @@ function round1(value: number): number {
 
 /**
  * Aggregates all transactions for a given calendar year (T1..T12) into KPIs,
- * monthly cashflow series, 4-block structure, 12-category rankings, Runway, and automated insights.
+ * monthly cashflow series, 4-block structure, category rankings, Runway, STUPID tracker, and automated insights.
  */
 export function computeYearlyFinanceSummary(
   transactions: Transaction[],
@@ -116,6 +135,7 @@ export function computeYearlyFinanceSummary(
 ): YearlyFinanceSummary {
   const yearPrefix = `${year}-`;
   const targetMonths = Math.max(1, emergencyOptions.targetMonths ?? 6);
+  const includeFixedDebtInSurvival = emergencyOptions.includeFixedDebtInSurvival ?? true;
 
   const monthlySeries: MonthlyTrendPoint[] = Array.from({ length: 12 }, (_, idx) => {
     const month = idx + 1;
@@ -136,11 +156,11 @@ export function computeYearlyFinanceSummary(
   const blockTotals: Record<ExpenseBlockId, number> = {
     fixed_debt: 0,
     family_essential: 0,
-    growth_obligation: 0,
-    flexible_other: 0,
+    flexible_growth: 0,
+    warning_other: 0,
   };
 
-  // Seed all 12 official expense categories so the ranking table always displays all 12 cleanly
+  // Seed all official expense categories so the ranking table displays the full standardized list cleanly
   const categoryStats = new Map<
     string,
     { amount: number; count: number; isEmergencyFund: boolean; blockId: ExpenseBlockId | 'emergency_fund' }
@@ -158,7 +178,10 @@ export function computeYearlyFinanceSummary(
   let totalLivingExpense = 0;
   let yearlyEmergencyContribution = 0;
   let yearlyEssentialTotal = 0;
+  let stupidTotal = 0;
+  let otherExpenseTotal = 0;
   const yearlyEssentialMonths = new Set<number>();
+  const stupidTransactions: Transaction[] = [];
 
   for (const tx of transactions) {
     if (!tx.date.startsWith(yearPrefix)) continue;
@@ -196,12 +219,21 @@ export function computeYearlyFinanceSummary(
       point.livingExpense += tx.amount;
       blockTotals[blockId] += tx.amount;
 
-      if (isEssentialExpenseCategory(catKey)) {
+      if (isStupidCategory(catKey)) {
+        stupidTotal += tx.amount;
+        stupidTransactions.push(tx);
+      } else if (isOtherExpenseCategory(catKey)) {
+        otherExpenseTotal += tx.amount;
+      }
+
+      if (isEssentialExpenseCategory(catKey, includeFixedDebtInSurvival)) {
         yearlyEssentialTotal += tx.amount;
         yearlyEssentialMonths.add(monthNum);
       }
     }
   }
+
+  stupidTransactions.sort((a, b) => b.date.localeCompare(a.date) || b.rowIndex - a.rowIndex);
 
   let activeMonthsCount = 0;
   for (const point of monthlySeries) {
@@ -219,8 +251,11 @@ export function computeYearlyFinanceSummary(
   const savingsRatePct =
     totalIncome > 0 ? round1(((totalIncome - totalLivingExpense) / totalIncome) * 100) : null;
 
-  // All-time cumulative Emergency Fund balance + 12-month essential burn rate in selected year
-  const allTimeRunway = computeEmergencyFundRunway(transactions, emergencyOptions);
+  // All-time cumulative Emergency Fund balance + essential survival burn rate in selected year
+  const allTimeRunway = computeEmergencyFundRunway(transactions, {
+    ...emergencyOptions,
+    includeFixedDebtInSurvival,
+  });
   const cumulativeEmergencyFund = allTimeRunway.currentBalance;
   const yearlyEssentialMonthsCount = yearlyEssentialMonths.size;
   const yearlyMonthlyEssential =
@@ -241,8 +276,12 @@ export function computeYearlyFinanceSummary(
   let runwayMonths: number | null = null;
   let runwayStatus: RunwayStatus = 'unset';
   let runwayProgressPct = 0;
+  let targetFundAmount = 0;
+  let amountNeededForTarget = 0;
 
   if (effectiveMonthlyEssential > 0) {
+    targetFundAmount = Math.round(effectiveMonthlyEssential * targetMonths);
+    amountNeededForTarget = Math.max(0, targetFundAmount - cumulativeEmergencyFund);
     runwayMonths = round1(cumulativeEmergencyFund / effectiveMonthlyEssential);
     runwayProgressPct = Math.min(100, Math.max(0, Math.round((runwayMonths / targetMonths) * 100)));
     runwayStatus =
@@ -257,27 +296,27 @@ export function computeYearlyFinanceSummary(
   }> = [
     {
       id: 'fixed_debt',
-      label: 'Nợ cố định',
-      subtitle: 'Trả nợ nhà, Trả góp xe',
+      label: 'Khối 1 · Nợ cố định',
+      subtitle: 'Trả góp xe, Trả nợ / Lãi vay',
       colorHex: '#e11d48', // rose-600
     },
     {
       id: 'family_essential',
-      label: 'Thiết yếu gia đình',
-      subtitle: 'Con nhỏ, Nhà & Điện nước, Ăn uống, Xe & Đi lại, Y tế & Bảo hiểm',
+      label: 'Khối 2 · Thiết yếu gia đình',
+      subtitle: 'Nhà & Điện nước, Ăn uống (Cơ bản), Xe & Đi lại, Con nhỏ, Y tế & Bảo hiểm',
       colorHex: '#2563eb', // blue-600
     },
     {
-      id: 'growth_obligation',
-      label: 'Phát triển & Nghĩa vụ',
-      subtitle: 'Học tập, Gia đình',
+      id: 'flexible_growth',
+      label: 'Khối 3 · Linh hoạt & Phát triển',
+      subtitle: 'Phát triển & Học tập, Hưởng thụ & Cà phê, Gia đình & Hiếu hỉ',
       colorHex: '#f59e0b', // amber-500
     },
     {
-      id: 'flexible_other',
-      label: 'Linh hoạt & Khác',
-      subtitle: 'Hưởng thụ, Chi khác',
-      colorHex: '#64748b', // slate-500
+      id: 'warning_other',
+      label: 'Khối 4 · Cảnh báo & Khác',
+      subtitle: 'STUPID (Chi ngu), Chi khác',
+      colorHex: '#ea580c', // orange-600
     },
   ];
 
@@ -291,7 +330,7 @@ export function computeYearlyFinanceSummary(
     };
   });
 
-  // Ranking table for all 12 expense categories (+ any legacy category with > 0 spending)
+  // Ranking table for all standardized expense categories (+ any legacy category with > 0 spending)
   const categoryRankings: YearlyCategoryRankRow[] = Array.from(categoryStats.entries())
     .map(([category, info]) => {
       const denom = info.isEmergencyFund
@@ -299,12 +338,17 @@ export function computeYearlyFinanceSummary(
           ? totalIncome
           : totalLivingExpense + yearlyEmergencyContribution
         : totalLivingExpense;
+      const pctShare = denom > 0 ? round1((info.amount / denom) * 100) : 0;
+      const isStupid = isStupidCategory(category);
+      const isOtherWarning = isOtherExpenseCategory(category) && pctShare > 10;
       return {
         category,
         totalAmount: info.amount,
         monthlyAverage: hasData ? Math.round(info.amount / avgDivisor) : 0,
-        pctShare: denom > 0 ? round1((info.amount / denom) * 100) : 0,
+        pctShare,
         isEmergencyFund: info.isEmergencyFund,
+        isStupid,
+        isOtherWarning,
         blockId: info.blockId,
         transactionCount: info.count,
       };
@@ -345,6 +389,11 @@ export function computeYearlyFinanceSummary(
     totalIncome > 0 ? round1((fixedDebtAmount / totalIncome) * 100) : null;
   const isFixedDebtWarning = fixedDebtToIncomePct !== null && fixedDebtToIncomePct > 35;
 
+  const stupidPctOfLivingExpense =
+    totalLivingExpense > 0 ? round1((stupidTotal / totalLivingExpense) * 100) : 0;
+  const otherExpensePctOfLivingExpense =
+    totalLivingExpense > 0 ? round1((otherExpenseTotal / totalLivingExpense) * 100) : 0;
+
   return {
     year,
     hasData,
@@ -361,12 +410,17 @@ export function computeYearlyFinanceSummary(
     yearlyEssentialMonthsCount,
     effectiveMonthlyEssential,
     isUsingManualEssential,
+    includeFixedDebtInSurvival,
+    targetMonths,
+    targetFundAmount,
+    amountNeededForTarget,
     runwayMonths,
     runwayStatus,
     runwayProgressPct,
     monthlySeries,
     expenseBlocks,
     categoryRankings,
+    stupidTransactions,
     insights: {
       highestExpenseMonth,
       highestIncomeMonth,
@@ -374,6 +428,11 @@ export function computeYearlyFinanceSummary(
       fixedDebtAmount,
       fixedDebtToIncomePct,
       isFixedDebtWarning,
+      stupidTotal,
+      stupidCount: stupidTransactions.length,
+      stupidPctOfLivingExpense,
+      otherExpensePctOfLivingExpense,
+      isOtherExpenseWarning: otherExpensePctOfLivingExpense > 10,
     },
   };
 }

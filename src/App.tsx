@@ -1,16 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
-  ArrowLeftRight,
-  CalendarDays,
-  ExternalLink,
   FolderOpen,
   Loader2,
-  RefreshCw,
-  Target,
-  UserCircle2,
-  Wallet,
 } from 'lucide-react';
+import { NsIcon, type NsIconName } from './components/NsIcon';
 import type {
   AccountProfile,
   ActiveTab,
@@ -1619,13 +1613,13 @@ export default function App() {
     id: ActiveTab;
     label: string;
     pageTitle: string;
-    icon: typeof Wallet;
+    icon: NsIconName;
   }> = [
-    { id: 'calendar', label: 'Lịch việc', pageTitle: 'Lịch công việc', icon: CalendarDays },
-    { id: 'finance', label: 'Thu chi', pageTitle: 'Thu chi cá nhân', icon: Wallet },
-    { id: 'goals', label: 'Mục tiêu', pageTitle: 'Mục tiêu cá nhân', icon: Target },
-    { id: 'sync', label: 'Đồng bộ', pageTitle: 'Đồng bộ Google Sheets', icon: ArrowLeftRight },
-    { id: 'account', label: 'Tài khoản', pageTitle: 'Quản lý tài khoản', icon: UserCircle2 },
+    { id: 'calendar', label: 'Lịch việc', pageTitle: 'Lịch công việc', icon: 'calendar-days' },
+    { id: 'finance', label: 'Thu chi', pageTitle: 'Thu chi cá nhân', icon: 'wallet' },
+    { id: 'goals', label: 'Mục tiêu', pageTitle: 'Mục tiêu cá nhân', icon: 'target' },
+    { id: 'sync', label: 'Đồng bộ', pageTitle: 'Đồng bộ Google Sheets', icon: 'refresh-cw' },
+    { id: 'account', label: 'Tài khoản', pageTitle: 'Quản lý tài khoản', icon: 'user-round' },
   ];
 
   const activeNav = navItems.find((item) => item.id === activeTab) ?? navItems[0];
@@ -1648,7 +1642,6 @@ export default function App() {
 
         <nav className="flex-1 p-2 space-y-0.5" aria-label="Điều hướng chính">
           {navItems.map((item) => {
-            const Icon = item.icon;
             const isActive = activeTab === item.id;
             return (
               <button
@@ -1661,7 +1654,7 @@ export default function App() {
                     : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
                 }`}
               >
-                <Icon className="h-4 w-4 shrink-0" />
+                <NsIcon name={item.icon} className="h-4 w-4" />
                 <span className="whitespace-nowrap">{item.label}</span>
               </button>
             );
@@ -1675,8 +1668,9 @@ export default function App() {
             disabled={isSyncing || isLoggingIn}
             className="w-full min-h-[32px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-800 inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60"
           >
-            <RefreshCw
-              className={`h-3 w-3 ${isSyncing || isLoggingIn ? 'animate-spin text-blue-700' : ''}`}
+            <NsIcon
+              name="refresh-cw"
+              className={`h-3.5 w-3.5 ${isSyncing || isLoggingIn ? 'animate-spin text-blue-700' : ''}`}
             />
             {isSyncing ? 'Đang đồng bộ...' : token ? 'Đồng bộ 2 chiều' : 'Kết nối lại Sheet'}
           </button>
@@ -1690,7 +1684,7 @@ export default function App() {
                 className="min-h-[28px] px-2 py-1 rounded-md text-[11px] font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap"
               >
                 Sheet
-                <ExternalLink className="h-3 w-3" />
+                <NsIcon name="external-link" className="h-3 w-3" />
               </a>
               <a
                 href="https://drive.google.com/drive/my-drive"
@@ -1737,7 +1731,8 @@ export default function App() {
               : 'bg-blue-700 hover:bg-blue-800 text-white'
           }`}
         >
-          <RefreshCw
+          <NsIcon
+            name="refresh-cw"
             className={`h-3 w-3 ${isSyncing || isLoggingIn ? 'animate-spin' : ''}`}
           />
           {token ? 'Đồng bộ' : 'Kết nối lại'}
@@ -1921,7 +1916,6 @@ export default function App() {
       >
         <div className="grid grid-cols-5 h-[46px]">
           {navItems.map((item) => {
-            const Icon = item.icon;
             const isActive = activeTab === item.id;
             return (
               <button
@@ -1932,7 +1926,7 @@ export default function App() {
                   isActive ? 'text-blue-700' : 'text-slate-500 hover:text-slate-900'
                 }`}
               >
-                <Icon className="h-4 w-4" strokeWidth={isActive ? 2.4 : 1.9} />
+                <NsIcon name={item.icon} className="h-4 w-4" />
                 <span className="text-[9.5px] font-semibold tracking-tight leading-none whitespace-nowrap">
                   {item.label}
                 </span>

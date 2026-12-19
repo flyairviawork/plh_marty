@@ -111,7 +111,7 @@ export function DebtLedgerView({
   const [repayNote, setRepayNote] = useState('');
   const [recordInThuChi, setRecordInThuChi] = useState(true);
   const [repayExpenseCategory, setRepayExpenseCategory] =
-    useState<DebtRepaymentCategory>('Trả nợ nhà');
+    useState<DebtRepaymentCategory>('Trả nợ / Lãi vay');
   const [repayError, setRepayError] = useState<string | null>(null);
 
   // Repayment history modal state

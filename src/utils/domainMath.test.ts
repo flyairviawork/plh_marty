@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   EMERGENCY_FUND_CATEGORY,
+  STUPID_CATEGORY,
+  combineStupidNote,
   computeEmergencyFundRunway,
   computeGoalProgress,
   computeMonthlyFinanceSummary,
@@ -9,6 +11,7 @@ import {
   getWeekDates,
   getYearWeeks,
   layoutOverlappingTasks,
+  parseStupidNote,
   shiftMonthKey,
   summarizeYearWeeks,
 } from './domainMath';
@@ -290,5 +293,49 @@ test('computeEmergencyFundRunway calculates multi-month essential average, thres
   assert.equal(manual.isUsingManualEssential, true);
   assert.equal(manual.effectiveMonthlyEssential, 10_000_000);
   assert.equal(manual.runwayMonths, 5.3);
+  assert.equal(manual.targetFundAmount, 60_000_000);
+  assert.equal(manual.amountNeededForTarget, 7_500_000);
+
+  // Exclude fixed debt (Trả nợ nhà = 10M/mo excluded -> essential = 5M/mo -> 52.5 / 5 = 10.5 months)
+  const noDebt = computeEmergencyFundRunway(txs, {
+    initialBalance: 30_000_000,
+    includeFixedDebtInSurvival: false,
+  });
+  assert.equal(noDebt.includeFixedDebtInSurvival, false);
+  assert.equal(noDebt.autoMonthlyEssential, 5_000_000);
+  assert.equal(noDebt.runwayMonths, 10.5);
+  assert.equal(noDebt.status, 'safe');
+  assert.equal(noDebt.amountNeededForTarget, 0);
+});
+
+test('STUPID lesson note codec and monthly STUPID / Chi khác >10% warnings work accurately', () => {
+  const combined = combineStupidNote('Mua phụ kiện không dùng', 'Chờ 24h trước khi mua');
+  assert.equal(combined, 'Mua phụ kiện không dùng | Bài học: Chờ 24h trước khi mua');
+  const parsed = parseStupidNote(combined);
+  assert.equal(parsed.note, 'Mua phụ kiện không dùng');
+  assert.equal(parsed.lesson, 'Chờ 24h trước khi mua');
+
+  const onlyLesson = combineStupidNote('', 'Không mua lúc khuya');
+  assert.equal(onlyLesson, 'Bài học: Không mua lúc khuya');
+  assert.deepEqual(parseStupidNote(onlyLesson), { note: '', lesson: 'Không mua lúc khuya' });
+
+  const base: Omit<Transaction, 'id' | 'rowIndex' | 'category' | 'amount'> = {
+    date: '2026-12-18',
+    type: 'expense',
+    note: '',
+    paymentMethod: 'Chuyển khoản',
+    updatedAt: '',
+  };
+  const txs: Transaction[] = [
+    { ...base, id: '1', rowIndex: 2, category: 'Ăn uống (Cơ bản)', amount: 7_000_000 },
+    { ...base, id: '2', rowIndex: 3, category: STUPID_CATEGORY, amount: 1_500_000 },
+    { ...base, id: '3', rowIndex: 4, category: 'Chi khác', amount: 1_500_000 },
+  ];
+  const summary = computeMonthlyFinanceSummary(txs, '2026-12');
+  assert.equal(summary.stupidTotal, 1_500_000);
+  assert.equal(summary.stupidCount, 1);
+  assert.equal(summary.stupidPctOfLivingExpense, 15);
+  assert.equal(summary.otherExpensePctOfLivingExpense, 15);
+  assert.equal(summary.isOtherExpenseWarning, true);
 });
 

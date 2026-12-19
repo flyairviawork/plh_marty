@@ -1,7 +1,7 @@
 import type { DebtRecord, DebtRepayment, DebtStatus } from '../types';
 
 export const DEBT_REPAYMENT_CATEGORIES = [
-  'Trả nợ nhà',
+  'Trả nợ / Lãi vay',
   'Trả góp xe',
   'Chi khác',
 ] as const;
@@ -129,9 +129,11 @@ export function suggestDebtExpenseCategory(tenKhoanVay: string): DebtRepaymentCa
     lower.includes('chung cư') ||
     lower.includes('căn hộ') ||
     lower.includes('bds') ||
-    lower.includes('bất động sản')
+    lower.includes('bất động sản') ||
+    lower.includes('lãi') ||
+    lower.includes('ngân hàng')
   ) {
-    return 'Trả nợ nhà';
+    return 'Trả nợ / Lãi vay';
   }
   return 'Chi khác';
 }

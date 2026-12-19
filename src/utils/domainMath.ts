@@ -34,63 +34,211 @@ export function formatVnd(amount: number): string {
 }
 
 export const EMERGENCY_FUND_CATEGORY = 'Trích quỹ dự phòng';
+export const STUPID_CATEGORY = 'STUPID (Chi ngu)';
+export const OTHER_EXPENSE_CATEGORY = 'Chi khác';
+
+export type ExpenseBlockId =
+  | 'fixed_debt'
+  | 'family_essential'
+  | 'flexible_growth'
+  | 'warning_other';
+
+export interface ExpenseCategoryGroup {
+  id: ExpenseBlockId | 'emergency_fund';
+  label: string;
+  badgeText: string;
+  categories: readonly string[];
+}
+
+export const FIXED_DEBT_CATEGORIES = [
+  'Trả góp xe',
+  'Trả nợ / Lãi vay',
+] as const;
+
+export const FAMILY_ESSENTIAL_CATEGORIES = [
+  'Nhà & Điện nước',
+  'Ăn uống (Cơ bản)',
+  'Xe & Đi lại',
+  'Con nhỏ',
+  'Y tế & Bảo hiểm',
+] as const;
+
+export const FLEXIBLE_GROWTH_CATEGORIES = [
+  'Phát triển & Học tập',
+  'Hưởng thụ & Cà phê',
+  'Gia đình & Hiếu hỉ',
+] as const;
+
+export const WARNING_OTHER_CATEGORIES = [
+  STUPID_CATEGORY,
+  OTHER_EXPENSE_CATEGORY,
+] as const;
+
+export const EXPENSE_CATEGORY_GROUPS: readonly ExpenseCategoryGroup[] = [
+  {
+    id: 'fixed_debt',
+    label: 'Khối 1 · Nợ cố định',
+    badgeText: 'Chi sinh tồn',
+    categories: FIXED_DEBT_CATEGORIES,
+  },
+  {
+    id: 'family_essential',
+    label: 'Khối 2 · Thiết yếu gia đình',
+    badgeText: 'Chi sinh tồn',
+    categories: FAMILY_ESSENTIAL_CATEGORIES,
+  },
+  {
+    id: 'flexible_growth',
+    label: 'Khối 3 · Linh hoạt & Phát triển',
+    badgeText: 'Cắt giảm khi khẩn cấp',
+    categories: FLEXIBLE_GROWTH_CATEGORIES,
+  },
+  {
+    id: 'warning_other',
+    label: 'Khối 4 · Cảnh báo & Khác',
+    badgeText: 'Theo dõi chặt',
+    categories: WARNING_OTHER_CATEGORIES,
+  },
+  {
+    id: 'emergency_fund',
+    label: 'Mục tách riêng · Tích lũy',
+    badgeText: 'Không tính chi sinh hoạt',
+    categories: [EMERGENCY_FUND_CATEGORY] as const,
+  },
+];
+
+export const CATEGORY_HINTS: Record<string, string> = {
+  'Nhà & Điện nước': 'điện, nước, internet, cước ĐT',
+  'Xe & Đi lại': 'xăng xe đi làm, bảo dưỡng, gửi xe',
+  'Con nhỏ': 'sữa, bỉm, y tế cơ bản cho bé',
+  'Phát triển & Học tập': 'học cao học, sách, thể thao',
+  'Hưởng thụ & Cà phê': 'ăn ngoài giải trí, cà phê, du lịch, giải trí số',
+};
 
 export const EXPENSE_CATEGORIES = [
-  'Trả nợ nhà',
-  'Trả góp xe',
-  'Con nhỏ',
-  'Học tập',
-  'Nhà & Điện nước',
-  'Ăn uống',
-  'Xe & Đi lại',
-  'Y tế & Bảo hiểm',
-  'Gia đình',
-  'Hưởng thụ',
-  'Chi khác',
+  ...FIXED_DEBT_CATEGORIES,
+  ...FAMILY_ESSENTIAL_CATEGORIES,
+  ...FLEXIBLE_GROWTH_CATEGORIES,
+  ...WARNING_OTHER_CATEGORIES,
   EMERGENCY_FUND_CATEGORY,
 ] as const;
 
-export const DEFAULT_EXPENSE_CATEGORY = 'Ăn uống';
+export const DEFAULT_EXPENSE_CATEGORY = 'Ăn uống (Cơ bản)';
 
 export const INCOME_CATEGORIES = [
-  'Lương',
-  'Thưởng',
-  'Phụ cấp / Công tác',
-  'Đầu tư',
+  'Lương / Thu nhập chính',
+  'Thưởng / Phụ cấp / Làm thêm',
+  'Lãi tiết kiệm / Đầu tư',
   'Thu nhập khác',
 ] as const;
 
-export const DEFAULT_INCOME_CATEGORY = 'Lương';
+export const DEFAULT_INCOME_CATEGORY = 'Lương / Thu nhập chính';
 
 export const ESSENTIAL_EXPENSE_CATEGORIES = [
-  'Trả nợ nhà',
-  'Trả góp xe',
-  'Con nhỏ',
-  'Nhà & Điện nước',
-  'Ăn uống',
-  'Xe & Đi lại',
-  'Y tế & Bảo hiểm',
+  ...FIXED_DEBT_CATEGORIES,
+  ...FAMILY_ESSENTIAL_CATEGORIES,
 ] as const;
 
-// Legacy aliases from earlier app versions so older historical rows remain accurate
-const LEGACY_ESSENTIAL_ALIASES = new Set([
+// Legacy aliases from earlier app versions so historical Google Sheet rows remain 100% accurate
+const FIXED_DEBT_SET = new Set([
+  ...FIXED_DEBT_CATEGORIES.map((c) => c.toLowerCase()),
+  'trả nợ nhà',
+  'trả nợ',
+  'lãi vay',
+]);
+
+const FAMILY_ESSENTIAL_SET = new Set([
+  ...FAMILY_ESSENTIAL_CATEGORIES.map((c) => c.toLowerCase()),
+  'ăn uống',
   'nhà ở & điện nước',
   'nhà ở',
   'đi lại',
   'sức khỏe',
 ]);
 
-const ESSENTIAL_CATEGORY_SET = new Set(
-  ESSENTIAL_EXPENSE_CATEGORIES.map((c) => c.toLowerCase())
-);
+const FLEXIBLE_GROWTH_SET = new Set([
+  ...FLEXIBLE_GROWTH_CATEGORIES.map((c) => c.toLowerCase()),
+  'học tập',
+  'hưởng thụ',
+  'gia đình',
+]);
 
 export function isEmergencyFundCategory(category: string): boolean {
   return category.trim().toLowerCase() === EMERGENCY_FUND_CATEGORY.toLowerCase();
 }
 
-export function isEssentialExpenseCategory(category: string): boolean {
+export function isFixedDebtCategory(category: string): boolean {
+  return FIXED_DEBT_SET.has(category.trim().toLowerCase());
+}
+
+export function isFamilyEssentialCategory(category: string): boolean {
+  return FAMILY_ESSENTIAL_SET.has(category.trim().toLowerCase());
+}
+
+export function isFlexibleGrowthCategory(category: string): boolean {
+  return FLEXIBLE_GROWTH_SET.has(category.trim().toLowerCase());
+}
+
+export function isStupidCategory(category: string): boolean {
   const normalized = category.trim().toLowerCase();
-  return ESSENTIAL_CATEGORY_SET.has(normalized) || LEGACY_ESSENTIAL_ALIASES.has(normalized);
+  return (
+    normalized === STUPID_CATEGORY.toLowerCase() ||
+    normalized === 'stupid' ||
+    normalized === 'chi ngu' ||
+    normalized.startsWith('stupid ') ||
+    normalized.startsWith('stupid(')
+  );
+}
+
+export function isOtherExpenseCategory(category: string): boolean {
+  return category.trim().toLowerCase() === OTHER_EXPENSE_CATEGORY.toLowerCase();
+}
+
+export function isEssentialExpenseCategory(
+  category: string,
+  includeFixedDebt = true
+): boolean {
+  if (isFamilyEssentialCategory(category)) return true;
+  if (includeFixedDebt && isFixedDebtCategory(category)) return true;
+  return false;
+}
+
+const LESSON_MARKER = 'Bài học:';
+
+/**
+ * Splits a saved transaction note into regular note + STUPID lesson (stored cleanly in 1 Sheet column).
+ */
+export function parseStupidNote(rawNote: string): { note: string; lesson: string } {
+  const trimmed = rawNote.trim();
+  if (!trimmed) return { note: '', lesson: '' };
+
+  const pipeIdx = trimmed.indexOf(`| ${LESSON_MARKER}`);
+  if (pipeIdx >= 0) {
+    return {
+      note: trimmed.slice(0, pipeIdx).trim(),
+      lesson: trimmed.slice(pipeIdx + `| ${LESSON_MARKER}`.length).trim(),
+    };
+  }
+
+  if (trimmed.startsWith(LESSON_MARKER)) {
+    return {
+      note: '',
+      lesson: trimmed.slice(LESSON_MARKER.length).trim(),
+    };
+  }
+
+  return { note: trimmed, lesson: '' };
+}
+
+/**
+ * Combines regular note + STUPID lesson into a single clean string for Google Sheets `GhiChu`.
+ */
+export function combineStupidNote(note: string, lesson: string): string {
+  const cleanNote = note.trim();
+  const cleanLesson = lesson.trim();
+  if (!cleanLesson) return cleanNote;
+  if (!cleanNote) return `${LESSON_MARKER} ${cleanLesson}`;
+  return `${cleanNote} | ${LESSON_MARKER} ${cleanLesson}`;
 }
 
 export interface CategorySummary {
@@ -106,6 +254,11 @@ export interface MonthlyFinanceSummary {
   livingExpense: number;
   emergencyFundContribution: number;
   netBalance: number;
+  stupidTotal: number;
+  stupidCount: number;
+  stupidPctOfLivingExpense: number;
+  otherExpensePctOfLivingExpense: number;
+  isOtherExpenseWarning: boolean;
   expenseCategories: CategorySummary[];
   livingExpenseCategories: CategorySummary[];
   incomeCategories: CategorySummary[];
@@ -120,6 +273,9 @@ export function computeMonthlyFinanceSummary(
   let totalExpense = 0;
   let livingExpense = 0;
   let emergencyFundContribution = 0;
+  let stupidTotal = 0;
+  let stupidCount = 0;
+  let otherExpenseTotal = 0;
 
   const expenseMap = new Map<string, { amount: number; count: number }>();
   const livingExpenseMap = new Map<string, { amount: number; count: number }>();
@@ -143,6 +299,12 @@ export function computeMonthlyFinanceSummary(
         emergencyFundContribution += tx.amount;
       } else {
         livingExpense += tx.amount;
+        if (isStupidCategory(tx.category)) {
+          stupidTotal += tx.amount;
+          stupidCount += 1;
+        } else if (isOtherExpenseCategory(tx.category)) {
+          otherExpenseTotal += tx.amount;
+        }
         const livingEntry = livingExpenseMap.get(tx.category) ?? { amount: 0, count: 0 };
         livingEntry.amount += tx.amount;
         livingEntry.count += 1;
@@ -165,12 +327,22 @@ export function computeMonthlyFinanceSummary(
       .sort((a, b) => b.amount - a.amount);
   };
 
+  const stupidPctOfLivingExpense =
+    livingExpense > 0 ? Math.round((stupidTotal / livingExpense) * 1000) / 10 : 0;
+  const otherExpensePctOfLivingExpense =
+    livingExpense > 0 ? Math.round((otherExpenseTotal / livingExpense) * 1000) / 10 : 0;
+
   return {
     totalIncome,
     totalExpense,
     livingExpense,
     emergencyFundContribution,
     netBalance: totalIncome - totalExpense,
+    stupidTotal,
+    stupidCount,
+    stupidPctOfLivingExpense,
+    otherExpensePctOfLivingExpense,
+    isOtherExpenseWarning: otherExpensePctOfLivingExpense > 10,
     expenseCategories: toSortedList(expenseMap, totalExpense),
     livingExpenseCategories: toSortedList(livingExpenseMap, livingExpense),
     incomeCategories: toSortedList(incomeMap, totalIncome),
@@ -183,6 +355,7 @@ export interface EmergencyFundOptions {
   initialBalance?: number;
   manualEssentialMonthly?: number;
   useManualEssentialMonthly?: boolean;
+  includeFixedDebtInSurvival?: boolean;
   targetMonths?: number;
 }
 
@@ -196,15 +369,19 @@ export interface EmergencyFundMetrics {
   autoMonthlyEssential: number;
   effectiveMonthlyEssential: number;
   isUsingManualEssential: boolean;
+  includeFixedDebtInSurvival: boolean;
   runwayMonths: number | null;
   targetMonths: number;
+  targetFundAmount: number;
+  amountNeededForTarget: number;
   progressPercent: number;
   status: RunwayStatus;
 }
 
 /**
  * Computes Emergency Fund balance across all months and survival Runway (in months)
- * against the average monthly mandatory essential expenses (7 essential categories).
+ * against the average monthly minimum survival cost:
+ * Block 1 (Nợ cố định, optional via `includeFixedDebtInSurvival`) + Block 2 (Thiết yếu gia đình).
  */
 export function computeEmergencyFundRunway(
   transactions: Transaction[],
@@ -214,6 +391,7 @@ export function computeEmergencyFundRunway(
   const initialBalance = Math.max(0, Math.round(options.initialBalance ?? 0));
   const manualEssential = Math.max(0, Math.round(options.manualEssentialMonthly ?? 0));
   const wantsManual = Boolean(options.useManualEssentialMonthly && manualEssential > 0);
+  const includeFixedDebtInSurvival = options.includeFixedDebtInSurvival ?? true;
 
   let contributedTotal = 0;
   let contributedCount = 0;
@@ -226,7 +404,10 @@ export function computeEmergencyFundRunway(
       contributedCount += 1;
       continue;
     }
-    if (tx.type === 'expense' && isEssentialExpenseCategory(tx.category)) {
+    if (
+      tx.type === 'expense' &&
+      isEssentialExpenseCategory(tx.category, includeFixedDebtInSurvival)
+    ) {
       essentialTotalAllMonths += tx.amount;
       const mKey = getMonthKey(tx.date);
       if (mKey.length === 7) {
@@ -254,13 +435,18 @@ export function computeEmergencyFundRunway(
       autoMonthlyEssential,
       effectiveMonthlyEssential: 0,
       isUsingManualEssential,
+      includeFixedDebtInSurvival,
       runwayMonths: null,
       targetMonths,
+      targetFundAmount: 0,
+      amountNeededForTarget: 0,
       progressPercent: 0,
       status: 'unset',
     };
   }
 
+  const targetFundAmount = Math.round(effectiveMonthlyEssential * targetMonths);
+  const amountNeededForTarget = Math.max(0, targetFundAmount - currentBalance);
   const rawRunway = currentBalance / effectiveMonthlyEssential;
   const runwayMonths = Math.round(rawRunway * 10) / 10;
   const progressPercent = Math.min(100, Math.max(0, Math.round((runwayMonths / targetMonths) * 100)));
@@ -277,8 +463,11 @@ export function computeEmergencyFundRunway(
     autoMonthlyEssential,
     effectiveMonthlyEssential,
     isUsingManualEssential,
+    includeFixedDebtInSurvival,
     runwayMonths,
     targetMonths,
+    targetFundAmount,
+    amountNeededForTarget,
     progressPercent,
     status,
   };

@@ -1,34 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDownLeft,
-  ArrowUpRight,
-  ChevronLeft,
-  ChevronRight,
-  Download,
-  FileSpreadsheet,
-  Pencil,
-  Plus,
-  Search,
-  Shield,
-  SlidersHorizontal,
-  Trash2,
   Upload,
-  Wallet,
 } from 'lucide-react';
 import type { DebtRecord, DebtRepayment, Transaction, TransactionType } from '../types';
 import {
+  CATEGORY_HINTS,
   DEFAULT_EXPENSE_CATEGORY,
   DEFAULT_INCOME_CATEGORY,
   EMERGENCY_FUND_CATEGORY,
   ESSENTIAL_EXPENSE_CATEGORIES,
   EXPENSE_CATEGORIES,
+  EXPENSE_CATEGORY_GROUPS,
+  FAMILY_ESSENTIAL_CATEGORIES,
   INCOME_CATEGORIES,
+  STUPID_CATEGORY,
+  combineStupidNote,
   computeEmergencyFundRunway,
   computeMonthlyFinanceSummary,
   formatIsoDate,
   formatVnd,
   getMonthKey,
   isEmergencyFundCategory,
+  isOtherExpenseCategory,
+  isStupidCategory,
+  parseStupidNote,
   shiftMonthKey,
 } from '../utils/domainMath';
 import {
@@ -40,9 +35,11 @@ import {
   type ParsedCsvImportResult,
 } from '../utils/financeCsv';
 import { DEFAULT_WALLETS, createItemId } from '../utils/sheetsCodec';
-import { computeYearlyFinanceSummary } from '../utils/yearlyFinance';
+import { classifyExpenseBlock, computeYearlyFinanceSummary } from '../utils/yearlyFinance';
 import { BottomSheet } from './BottomSheet';
 import { DebtLedgerView, type RecordRepaymentPayload } from './DebtLedgerView';
+import { NsIcon, getCategoryIconName } from './NsIcon';
+import { RunwayHeroBanner } from './RunwayHeroBanner';
 import { YearlyFinanceOverview } from './YearlyFinanceOverview';
 
 const QUICK_AMOUNT_PRESETS = [
@@ -55,6 +52,27 @@ const QUICK_AMOUNT_PRESETS = [
 ] as const;
 
 const EMERGENCY_LOCAL_STORAGE_PREFIX = 'nhipsong_emergency_fund_v1_';
+const INCLUDE_DEBT_STORAGE_PREFIX = 'nhipsong_runway_include_debt_v1_';
+
+function loadIncludeFixedDebtPref(userEmail?: string): boolean {
+  try {
+    const key = `${INCLUDE_DEBT_STORAGE_PREFIX}${(userEmail || 'default').trim().toLowerCase()}`;
+    const raw = window.localStorage.getItem(key);
+    if (raw === null) return true;
+    return raw !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+function saveIncludeFixedDebtPref(userEmail: string | undefined, value: boolean) {
+  try {
+    const key = `${INCLUDE_DEBT_STORAGE_PREFIX}${(userEmail || 'default').trim().toLowerCase()}`;
+    window.localStorage.setItem(key, value ? 'true' : 'false');
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export interface EmergencyFundSettings {
   emergencyFundInitialBalance: number;
@@ -164,8 +182,12 @@ export function FinanceView({
     () => Number(todayIso.slice(0, 4)) || new Date().getFullYear()
   );
   const [typeFilter, setTypeFilter] = useState<'all' | TransactionType>('all');
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [includeEmergencyInChart, setIncludeEmergencyInChart] = useState(false);
+  const [includeFixedDebtInSurvival, setIncludeFixedDebtInSurvival] = useState<boolean>(() =>
+    loadIncludeFixedDebtPref(userEmail)
+  );
 
   // Local fallback synced with Sheet AccountProfile values
   const [localEmergencyOverride, setLocalEmergencyOverride] = useState<EmergencyFundSettings | null>(
@@ -174,7 +196,13 @@ export function FinanceView({
 
   useEffect(() => {
     setLocalEmergencyOverride(loadLocalEmergencySettings(userEmail));
+    setIncludeFixedDebtInSurvival(loadIncludeFixedDebtPref(userEmail));
   }, [userEmail]);
+
+  const handleToggleIncludeFixedDebt = (next: boolean) => {
+    setIncludeFixedDebtInSurvival(next);
+    saveIncludeFixedDebtPref(userEmail, next);
+  };
 
   // Prefer Sheet values once set, falling back to local cache if Sheet hasn't saved them yet
   const hasSheetEmergencyValues =
@@ -212,6 +240,7 @@ export function FinanceView({
   const [formDate, setFormDate] = useState(todayIso);
   const [formPayment, setFormPayment] = useState(walletOptions[0]);
   const [formNote, setFormNote] = useState('');
+  const [formStupidLesson, setFormStupidLesson] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
   // Bottom sheet state (Emergency Fund & Runway settings)
@@ -242,9 +271,10 @@ export function FinanceView({
         initialBalance: activeEmergencySettings.emergencyFundInitialBalance,
         manualEssentialMonthly: activeEmergencySettings.manualEssentialMonthly,
         useManualEssentialMonthly: activeEmergencySettings.useManualEssentialMonthly,
+        includeFixedDebtInSurvival,
         targetMonths: 6,
       }),
-    [transactions, activeEmergencySettings]
+    [transactions, activeEmergencySettings, includeFixedDebtInSurvival]
   );
 
   const yearlySummary = useMemo(
@@ -253,9 +283,10 @@ export function FinanceView({
         initialBalance: activeEmergencySettings.emergencyFundInitialBalance,
         manualEssentialMonthly: activeEmergencySettings.manualEssentialMonthly,
         useManualEssentialMonthly: activeEmergencySettings.useManualEssentialMonthly,
+        includeFixedDebtInSurvival,
         targetMonths: 6,
       }),
-    [transactions, selectedYear, activeEmergencySettings]
+    [transactions, selectedYear, activeEmergencySettings, includeFixedDebtInSurvival]
   );
 
   const monthTransactions = useMemo(
@@ -268,12 +299,24 @@ export function FinanceView({
     [transactions, selectedYear]
   );
 
-  const hasActiveFilter = typeFilter !== 'all' || searchQuery.trim().length > 0;
+  const hasActiveFilter =
+    typeFilter !== 'all' || categoryFilter !== 'all' || searchQuery.trim().length > 0;
 
   const filteredTransactions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return monthTransactions
       .filter((t) => (typeFilter === 'all' ? true : t.type === typeFilter))
+      .filter((t) => {
+        if (categoryFilter === 'all') return true;
+        if (categoryFilter === 'stupid') {
+          return t.type === 'expense' && isStupidCategory(t.category);
+        }
+        if (categoryFilter.startsWith('block:')) {
+          const targetBlock = categoryFilter.slice('block:'.length);
+          return t.type === 'expense' && classifyExpenseBlock(t.category) === targetBlock;
+        }
+        return t.category.trim().toLowerCase() === categoryFilter.trim().toLowerCase();
+      })
       .filter((t) =>
         q
           ? t.category.toLowerCase().includes(q) ||
@@ -282,7 +325,7 @@ export function FinanceView({
           : true
       )
       .sort((a, b) => b.date.localeCompare(a.date) || b.rowIndex - a.rowIndex);
-  }, [monthTransactions, typeFilter, searchQuery]);
+  }, [monthTransactions, typeFilter, categoryFilter, searchQuery]);
 
   const exportTransactions = useMemo(() => {
     if (exportScope === 'all') return transactions;
@@ -418,6 +461,7 @@ export function FinanceView({
     setFormDate(todayIso);
     setFormPayment(walletOptions[0]);
     setFormNote('');
+    setFormStupidLesson('');
     setFormError(null);
     setSheetOpen(true);
   };
@@ -429,7 +473,14 @@ export function FinanceView({
     setFormAmount(String(tx.amount));
     setFormDate(tx.date);
     setFormPayment(tx.paymentMethod || walletOptions[0]);
-    setFormNote(tx.note);
+    if (isStupidCategory(tx.category)) {
+      const parsed = parseStupidNote(tx.note);
+      setFormNote(parsed.note);
+      setFormStupidLesson(parsed.lesson);
+    } else {
+      setFormNote(tx.note);
+      setFormStupidLesson('');
+    }
     setFormError(null);
     setSheetOpen(true);
   };
@@ -505,14 +556,20 @@ export function FinanceView({
       return;
     }
 
+    const finalCategory =
+      formCategory.trim() || (formType === 'income' ? 'Thu nhập khác' : 'Chi khác');
+    const finalNote =
+      formType === 'expense' && isStupidCategory(finalCategory)
+        ? combineStupidNote(formNote, formStupidLesson)
+        : formNote.trim();
+
     const payload: Omit<Transaction, 'rowIndex'> = {
       id: editingTx ? editingTx.id : createItemId('tc'),
       date: formDate,
       type: formType,
-      category:
-        formCategory.trim() || (formType === 'income' ? 'Thu nhập khác' : 'Chi khác'),
+      category: finalCategory,
       amount: Math.round(numericAmount),
-      note: formNote.trim(),
+      note: finalNote,
       paymentMethod: formPayment,
       updatedAt: new Date().toISOString(),
     };
@@ -530,10 +587,16 @@ export function FinanceView({
   };
 
   // Preserve legacy category button when editing older records so old data is never broken
-  const categoriesForForm = useMemo(() => {
-    const base: string[] =
-      formType === 'expense' ? [...EXPENSE_CATEGORIES] : [...INCOME_CATEGORIES];
-    if (formCategory && !base.includes(formCategory)) {
+  const isLegacyFormCategory = useMemo(() => {
+    if (!formCategory) return false;
+    const base: readonly string[] =
+      formType === 'expense' ? EXPENSE_CATEGORIES : INCOME_CATEGORIES;
+    return !base.includes(formCategory);
+  }, [formType, formCategory]);
+
+  const categoriesForIncomeForm = useMemo(() => {
+    const base: string[] = [...INCOME_CATEGORIES];
+    if (formType === 'income' && formCategory && !base.includes(formCategory)) {
       return [...base, formCategory];
     }
     return base;
@@ -547,30 +610,17 @@ export function FinanceView({
     ? summary.totalExpense
     : summary.livingExpense;
 
-  const runwayTone =
-    runway.status === 'safe'
-      ? {
-          text: 'text-emerald-700',
-          bar: 'bg-emerald-600',
-          iconBg: 'bg-emerald-50 text-emerald-700',
-        }
-      : runway.status === 'warning'
-      ? {
-          text: 'text-amber-600',
-          bar: 'bg-amber-500',
-          iconBg: 'bg-amber-50 text-amber-700',
-        }
-      : runway.status === 'danger'
-      ? {
-          text: 'text-rose-700',
-          bar: 'bg-rose-600',
-          iconBg: 'bg-rose-50 text-rose-700',
-        }
-      : {
-          text: 'text-slate-700',
-          bar: 'bg-slate-300',
-          iconBg: 'bg-slate-100 text-slate-600',
-        };
+  const isFilteringStupid = categoryFilter === 'stupid';
+
+  const handleToggleStupidFilter = () => {
+    if (isFilteringStupid) {
+      setCategoryFilter('all');
+      setTypeFilter('all');
+    } else {
+      setTypeFilter('expense');
+      setCategoryFilter('stupid');
+    }
+  };
 
   return (
     <div className="space-y-1.5 sm:space-y-2.5">
@@ -634,7 +684,7 @@ export function FinanceView({
                 aria-label="Tháng trước"
                 className="flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
               >
-                <ChevronLeft className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                <NsIcon name="chevron-left" className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               </button>
               <span className="px-1.5 sm:px-2 text-[11px] sm:text-xs font-bold text-slate-900 whitespace-nowrap tabular-nums">
                 {monthLabel}
@@ -645,7 +695,7 @@ export function FinanceView({
                 aria-label="Tháng sau"
                 className="flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
               >
-                <ChevronRight className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                <NsIcon name="chevron-right" className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               </button>
             </div>
           )}
@@ -658,7 +708,7 @@ export function FinanceView({
                 aria-label="Năm trước"
                 className="flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
               >
-                <ChevronLeft className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                <NsIcon name="chevron-left" className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               </button>
               <span className="px-2 sm:px-2.5 text-[11px] sm:text-xs font-bold text-slate-900 whitespace-nowrap tabular-nums">
                 Năm {selectedYear}
@@ -669,7 +719,7 @@ export function FinanceView({
                 aria-label="Năm sau"
                 className="flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
               >
-                <ChevronRight className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                <NsIcon name="chevron-right" className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               </button>
             </div>
           )}
@@ -693,7 +743,7 @@ export function FinanceView({
               aria-label="Tải xuống dữ liệu thu chi"
               className="min-h-[28px] sm:min-h-[30px] px-2 sm:px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] sm:text-xs font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap"
             >
-              <Download className="h-3.5 w-3.5 text-blue-700" />
+              <NsIcon name="download" className="h-3.5 w-3.5 text-blue-700" />
               <span>Tải về</span>
             </button>
 
@@ -702,7 +752,7 @@ export function FinanceView({
               onClick={() => openCreateSheet('expense')}
               className="min-h-[28px] sm:min-h-[30px] px-2.5 py-1 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-[11px] sm:text-xs font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <NsIcon name="plus" className="h-3.5 w-3.5" />
               Ghi thu chi
             </button>
           </div>
@@ -726,115 +776,83 @@ export function FinanceView({
         <YearlyFinanceOverview
           summary={yearlySummary}
           isLoading={isLoading}
+          includeFixedDebtInSurvival={includeFixedDebtInSurvival}
+          onToggleIncludeFixedDebt={handleToggleIncludeFixedDebt}
           onSelectMonth={(mk) => {
             setMonthKey(mk);
+            setCategoryFilter('all');
+            setTypeFilter('all');
             setViewMode('month');
           }}
+          onFilterStupidInMonth={(mk) => {
+            setMonthKey(mk);
+            setTypeFilter('expense');
+            setCategoryFilter('stupid');
+            setViewMode('month');
+          }}
+          onEditTransaction={openEditSheet}
           onOpenEmergencySettings={openEmergencyFundSheet}
           onOpenCreateTransaction={() => openCreateSheet('expense')}
         />
       ) : (
         <>
+          {/* TOP HERO BANNER: Maximum prominence Survival Runway */}
+          <RunwayHeroBanner
+            runwayMonths={runway.runwayMonths}
+            runwayStatus={runway.status}
+            progressPercent={runway.progressPercent}
+            currentBalance={runway.currentBalance}
+            effectiveMonthlyEssential={runway.effectiveMonthlyEssential}
+            amountNeededForTarget={runway.amountNeededForTarget}
+            targetMonths={runway.targetMonths}
+            includeFixedDebtInSurvival={includeFixedDebtInSurvival}
+            onToggleIncludeFixedDebt={handleToggleIncludeFixedDebt}
+            onOpenSettings={openEmergencyFundSheet}
+            contextLabel={
+              runway.isUsingManualEssential
+                ? 'Đang tính theo mức sinh tồn nhập tay'
+                : runway.essentialMonthsCount > 0
+                ? `Trung bình ${runway.essentialMonthsCount} tháng có dữ liệu chi sinh tồn`
+                : 'Ghi chi tiêu Khối 1 & Khối 2 hoặc nhập tay mức sinh tồn'
+            }
+          />
+
           {/* Ultra-dense 3-column Single-Row Summary Strip */}
           <div className="grid grid-cols-3 gap-1 sm:gap-2">
-        <div className="rounded-lg bg-white border border-slate-200 px-2 py-1.5 sm:px-3 sm:py-2">
-          <p className="text-[9.5px] sm:text-[10.5px] font-medium text-slate-500 truncate">
-            Số dư
-          </p>
-          <p
-            className={`font-display text-xs sm:text-base font-extrabold tabular-nums truncate leading-tight mt-0.5 ${
-              summary.netBalance >= 0 ? 'text-slate-900' : 'text-rose-700'
-            }`}
-          >
-            {summary.netBalance > 0 ? '+' : ''}
-            {formatVnd(summary.netBalance)}
-          </p>
-        </div>
-
-        <div className="rounded-lg bg-white border border-slate-200 px-2 py-1.5 sm:px-3 sm:py-2">
-          <div className="flex items-center justify-between gap-0.5">
-            <p className="text-[9.5px] sm:text-[10.5px] font-medium text-slate-500 truncate">Thu</p>
-            <ArrowDownLeft className="h-3 w-3 text-emerald-600 shrink-0" aria-hidden="true" />
-          </div>
-          <p className="font-display text-xs sm:text-base font-extrabold text-emerald-700 tabular-nums truncate leading-tight mt-0.5">
-            +{formatVnd(summary.totalIncome)}
-          </p>
-        </div>
-
-        <div className="rounded-lg bg-white border border-slate-200 px-2 py-1.5 sm:px-3 sm:py-2">
-          <div className="flex items-center justify-between gap-0.5">
-            <p className="text-[9.5px] sm:text-[10.5px] font-medium text-slate-500 truncate">Chi</p>
-            <ArrowUpRight className="h-3 w-3 text-rose-600 shrink-0" aria-hidden="true" />
-          </div>
-          <p className="font-display text-xs sm:text-base font-extrabold text-rose-700 tabular-nums truncate leading-tight mt-0.5">
-            -{formatVnd(summary.totalExpense)}
-          </p>
-        </div>
-      </div>
-
-      {/* Prominent Emergency Fund & Survival Runway Card */}
-      <button
-        type="button"
-        onClick={openEmergencyFundSheet}
-        aria-label="Quỹ dự phòng — Nhấn để xem hoặc chỉnh sửa số dư gốc và chi phí thiết yếu"
-        className="w-full text-left rounded-lg bg-white border border-slate-200 hover:border-blue-300 px-2.5 py-2 sm:px-3.5 sm:py-2.5 space-y-1.5 transition-colors focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <div
-              className={`flex h-6 w-6 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-md ${runwayTone.iconBg}`}
-            >
-              <Shield className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
+            <div className="rounded-lg bg-white border border-slate-200 px-2 py-1.5 sm:px-3 sm:py-2">
+              <p className="text-[9.5px] sm:text-[10.5px] font-medium text-slate-500 truncate">
+                Số dư
+              </p>
+              <p
+                className={`font-display text-xs sm:text-base font-extrabold tabular-nums truncate leading-tight mt-0.5 ${
+                  summary.netBalance >= 0 ? 'text-slate-900' : 'text-rose-700'
+                }`}
+              >
+                {summary.netBalance > 0 ? '+' : ''}
+                {formatVnd(summary.netBalance)}
+              </p>
             </div>
-            <div className="min-w-0">
-              <div className="flex items-baseline gap-1.5 flex-wrap">
-                <span className="text-[10.5px] sm:text-xs font-bold text-slate-700">
-                  Quỹ dự phòng
-                </span>
-                <span
-                  className={`font-display text-sm sm:text-lg font-extrabold tabular-nums leading-none ${runwayTone.text}`}
-                >
-                  Trụ được:{' '}
-                  {runway.runwayMonths !== null ? `${runway.runwayMonths.toFixed(1)} tháng` : '-- tháng'}
-                </span>
+
+            <div className="rounded-lg bg-white border border-slate-200 px-2 py-1.5 sm:px-3 sm:py-2">
+              <div className="flex items-center justify-between gap-0.5">
+                <p className="text-[9.5px] sm:text-[10.5px] font-medium text-slate-500 truncate">Thu</p>
+                <NsIcon name="arrow-up-right" className="h-3 w-3 text-emerald-600" />
               </div>
+              <p className="font-display text-xs sm:text-base font-extrabold text-emerald-700 tabular-nums truncate leading-tight mt-0.5">
+                +{formatVnd(summary.totalIncome)}
+              </p>
+            </div>
+
+            <div className="rounded-lg bg-white border border-slate-200 px-2 py-1.5 sm:px-3 sm:py-2">
+              <div className="flex items-center justify-between gap-0.5">
+                <p className="text-[9.5px] sm:text-[10.5px] font-medium text-slate-500 truncate">Chi</p>
+                <NsIcon name="arrow-down-left" className="h-3 w-3 text-rose-600" />
+              </div>
+              <p className="font-display text-xs sm:text-base font-extrabold text-rose-700 tabular-nums truncate leading-tight mt-0.5">
+                -{formatVnd(summary.totalExpense)}
+              </p>
             </div>
           </div>
-
-          <span className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-semibold text-blue-700 shrink-0">
-            <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
-            <span className="hidden sm:inline">Chỉnh sửa</span>
-          </span>
-        </div>
-
-        {/* 6-month target progress bar (Red < 3m, Yellow 3-5.9m, Green >= 6m) */}
-        <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
-          <div
-            className={`h-full rounded-full transition-all duration-300 ${runwayTone.bar}`}
-            style={{
-              width: `${
-                runway.runwayMonths !== null
-                  ? Math.min(100, Math.max(runway.currentBalance > 0 ? 4 : 0, runway.progressPercent))
-                  : 0
-              }%`,
-            }}
-          />
-        </div>
-
-        <p className="text-[10px] sm:text-[11px] text-slate-600 tabular-nums leading-snug">
-          Số dư quỹ:{' '}
-          <strong className="font-semibold text-slate-900">
-            {formatVndPlain(runway.currentBalance)}
-          </strong>{' '}
-          | Chi thiết yếu/tháng:{' '}
-          <strong className="font-semibold text-slate-900">
-            {runway.effectiveMonthlyEssential > 0
-              ? formatVndPlain(runway.effectiveMonthlyEssential)
-              : 'Chưa có'}
-          </strong>{' '}
-          (Mục tiêu an toàn: {runway.targetMonths} tháng)
-        </p>
-      </button>
 
       {/* Compact Monthly Budget Line (based on livingExpense so emergency savings don't trigger false overspend) */}
       {monthlyBudget > 0 && (() => {
@@ -879,7 +897,7 @@ export function FinanceView({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-2 sm:gap-3 items-start">
         {/* Left/Main: Filters + Ultra-dense Transaction Ledger */}
         <div className="lg:col-span-8 space-y-1.5 sm:space-y-2">
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <div className="flex items-center gap-0.5 p-0.5 bg-slate-200/75 rounded-md shrink-0">
               {(
                 [
@@ -891,7 +909,12 @@ export function FinanceView({
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setTypeFilter(item.id)}
+                  onClick={() => {
+                    setTypeFilter(item.id);
+                    if (item.id === 'income' && (categoryFilter === 'stupid' || categoryFilter.startsWith('block:'))) {
+                      setCategoryFilter('all');
+                    }
+                  }}
                   className={`min-h-[26px] sm:min-h-[28px] px-2 sm:px-2.5 py-0.5 rounded text-[10.5px] sm:text-[11px] font-semibold transition-colors whitespace-nowrap ${
                     typeFilter === item.id
                       ? 'bg-white text-slate-900 shadow-xs'
@@ -903,10 +926,46 @@ export function FinanceView({
               ))}
             </div>
 
-            <div className="relative flex-1 min-w-0">
-              <Search
+            <select
+              value={categoryFilter}
+              onChange={(e) => {
+                const val = e.target.value;
+                setCategoryFilter(val);
+                if (val === 'stupid' || val.startsWith('block:')) {
+                  setTypeFilter('expense');
+                }
+              }}
+              aria-label="Lọc theo danh mục hoặc khối chi tiêu"
+              className="min-h-[28px] sm:min-h-[30px] max-w-[175px] sm:max-w-[205px] rounded-md border border-slate-200 bg-white px-2 text-[11px] sm:text-xs font-medium text-slate-800 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600/20"
+            >
+              <option value="all">Tất cả danh mục</option>
+              <option value="stupid">⚠️ STUPID (Chi ngu)</option>
+              <optgroup label="Lọc theo 4 khối chi">
+                <option value="block:fixed_debt">Khối 1 · Nợ cố định</option>
+                <option value="block:family_essential">Khối 2 · Thiết yếu gia đình</option>
+                <option value="block:flexible_growth">Khối 3 · Linh hoạt &amp; Phát triển</option>
+                <option value="block:warning_other">Khối 4 · Cảnh báo &amp; Khác</option>
+              </optgroup>
+              <optgroup label="Danh mục Chi tiêu">
+                {EXPENSE_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Danh mục Thu nhập">
+                {INCOME_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+
+            <div className="relative flex-1 min-w-[140px]">
+              <NsIcon
+                name="search"
                 className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400"
-                aria-hidden="true"
               />
               <input
                 type="search"
@@ -918,6 +977,36 @@ export function FinanceView({
               />
             </div>
           </div>
+
+          {categoryFilter !== 'all' && (
+            <div className="flex items-center justify-between gap-2 rounded-md bg-orange-50/80 border border-orange-200 px-2.5 py-1 text-[11px]">
+              <span className="font-semibold text-orange-950 truncate">
+                Đang lọc:{' '}
+                {categoryFilter === 'stupid'
+                  ? '⚠️ STUPID (Chi ngu)'
+                  : categoryFilter === 'block:fixed_debt'
+                  ? 'Khối 1 · Nợ cố định'
+                  : categoryFilter === 'block:family_essential'
+                  ? 'Khối 2 · Thiết yếu gia đình'
+                  : categoryFilter === 'block:flexible_growth'
+                  ? 'Khối 3 · Linh hoạt & Phát triển'
+                  : categoryFilter === 'block:warning_other'
+                  ? 'Khối 4 · Cảnh báo & Khác'
+                  : categoryFilter}{' '}
+                ({filteredTransactions.length} giao dịch)
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setCategoryFilter('all');
+                  setTypeFilter('all');
+                }}
+                className="text-[11px] font-bold text-orange-800 hover:text-orange-950 underline underline-offset-2 whitespace-nowrap"
+              >
+                Bỏ lọc
+              </button>
+            </div>
+          )}
 
           {isLoading ? (
             <div className="rounded-lg bg-white border border-slate-200 p-2.5 space-y-2">
@@ -931,19 +1020,36 @@ export function FinanceView({
           ) : groupedByDate.length === 0 ? (
             <div className="rounded-lg bg-white border border-slate-200 px-4 py-6 text-center">
               <div className="mx-auto flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-500">
-                <Wallet className="h-4 w-4" />
+                <NsIcon name="wallet" className="h-4 w-4" />
               </div>
               <h3 className="mt-2 font-display text-xs sm:text-sm font-bold text-slate-900">
-                Chưa có giao dịch trong {monthLabel.toLowerCase()}
+                {hasActiveFilter
+                  ? 'Không tìm thấy giao dịch phù hợp bộ lọc'
+                  : `Chưa có giao dịch trong ${monthLabel.toLowerCase()}`}
               </h3>
-              <button
-                type="button"
-                onClick={() => openCreateSheet('expense')}
-                className="mt-3 min-h-[32px] px-3 py-1 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-colors inline-flex items-center gap-1"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Thêm giao dịch đầu tiên
-              </button>
+              <div className="mt-3 flex items-center justify-center gap-2">
+                {hasActiveFilter && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTypeFilter('all');
+                      setCategoryFilter('all');
+                      setSearchQuery('');
+                    }}
+                    className="min-h-[32px] px-3 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors"
+                  >
+                    Xóa bộ lọc
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => openCreateSheet('expense')}
+                  className="min-h-[32px] px-3 py-1 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-colors inline-flex items-center gap-1"
+                >
+                  <NsIcon name="plus" className="h-3.5 w-3.5" />
+                  Thêm giao dịch
+                </button>
+              </div>
             </div>
           ) : (
             <div className="space-y-1.5">
@@ -970,10 +1076,16 @@ export function FinanceView({
                     <ul className="divide-y divide-slate-100">
                       {items.map((tx) => {
                         const isEmergencyTx = isEmergencyFundCategory(tx.category);
+                        const isStupidTx = tx.type === 'expense' && isStupidCategory(tx.category);
+                        const parsedStupid = isStupidTx ? parseStupidNote(tx.note) : null;
                         return (
                           <li
                             key={tx.id}
-                            className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 hover:bg-slate-50/70 transition-colors"
+                            className={`flex items-center justify-between gap-1.5 px-2.5 py-1.5 transition-colors ${
+                              isStupidTx
+                                ? 'bg-orange-50/35 hover:bg-orange-50/70'
+                                : 'hover:bg-slate-50/70'
+                            }`}
                           >
                             <button
                               type="button"
@@ -982,35 +1094,45 @@ export function FinanceView({
                             >
                               <div
                                 className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md ${
-                                  isEmergencyTx
+                                  isStupidTx
+                                    ? 'bg-orange-100 text-orange-700'
+                                    : isEmergencyTx
                                     ? 'bg-blue-50 text-blue-700'
                                     : tx.type === 'income'
                                     ? 'bg-emerald-50 text-emerald-700'
                                     : 'bg-rose-50 text-rose-700'
                                 }`}
                               >
-                                {isEmergencyTx ? (
-                                  <Shield className="h-3.5 w-3.5" />
-                                ) : tx.type === 'income' ? (
-                                  <ArrowDownLeft className="h-3.5 w-3.5" />
-                                ) : (
-                                  <ArrowUpRight className="h-3.5 w-3.5" />
-                                )}
+                                <NsIcon name={getCategoryIconName(tx.category)} className="h-3.5 w-3.5" />
                               </div>
                               <div className="min-w-0">
-                                <p className="text-[12px] sm:text-[12.5px] font-semibold text-slate-900 truncate leading-tight">
-                                  {tx.note || tx.category}
-                                </p>
-                                <p className="text-[10px] text-slate-500 truncate leading-tight">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <p className="text-[12px] sm:text-[12.5px] font-semibold text-slate-900 truncate leading-tight">
+                                    {(parsedStupid ? parsedStupid.note : tx.note) || tx.category}
+                                  </p>
+                                  {isStupidTx && (
+                                    <span className="px-1.5 py-0.5 rounded bg-orange-100 border border-orange-300 text-orange-800 text-[9.5px] font-bold whitespace-nowrap shrink-0">
+                                      ⚠️ STUPID
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[10px] text-slate-500 truncate leading-tight mt-0.5">
                                   {tx.category} · {tx.paymentMethod}
                                 </p>
+                                {parsedStupid?.lesson && (
+                                  <p className="text-[10px] text-orange-800 truncate leading-tight mt-0.5">
+                                    <strong>Bài học:</strong> {parsedStupid.lesson}
+                                  </p>
+                                )}
                               </div>
                             </button>
 
                             <div className="flex items-center gap-0.5 shrink-0">
                               <span
                                 className={`text-[12px] sm:text-[12.5px] font-bold tabular-nums whitespace-nowrap ${
-                                  isEmergencyTx
+                                  isStupidTx
+                                    ? 'text-orange-700'
+                                    : isEmergencyTx
                                     ? 'text-blue-700'
                                     : tx.type === 'income'
                                     ? 'text-emerald-700'
@@ -1026,7 +1148,7 @@ export function FinanceView({
                                 aria-label={`Sửa giao dịch ${tx.note || tx.category}`}
                                 className="hidden sm:flex h-6 w-6 items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors"
                               >
-                                <Pencil className="h-3 w-3" />
+                                <NsIcon name="pencil" className="h-3 w-3" />
                               </button>
                               <button
                                 type="button"
@@ -1034,7 +1156,7 @@ export function FinanceView({
                                 aria-label={`Xóa giao dịch ${tx.note || tx.category}`}
                                 className="flex h-6 w-6 items-center justify-center rounded text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition-colors"
                               >
-                                <Trash2 className="h-3.5 w-3.5" />
+                                <NsIcon name="trash-2" className="h-3.5 w-3.5" />
                               </button>
                             </div>
                           </li>
@@ -1048,23 +1170,55 @@ export function FinanceView({
           )}
         </div>
 
-        {/* Right column: Ultra-dense Living Expense Breakdown (Trích quỹ dự phòng separated by default) */}
-        <aside className="lg:col-span-4 rounded-lg bg-white border border-slate-200 p-2.5 sm:p-3 space-y-2">
+        {/* Right column: Ultra-dense Living Expense Breakdown + STUPID Damage Card */}
+        <aside className="lg:col-span-4 rounded-lg bg-white border border-slate-200 p-2.5 sm:p-3 space-y-2.5">
           <div className="flex items-baseline justify-between gap-2">
-            <div className="min-w-0">
-              <h2 className="font-display text-xs sm:text-sm font-bold text-slate-900">
-                Cơ cấu chi tháng {monthNum}
-              </h2>
-              <p className="text-[10px] text-slate-500 tabular-nums">
-                {includeEmergencyInChart ? 'Tổng chi (gồm trích quỹ)' : 'Chi sinh hoạt'}:{' '}
-                <strong className="font-semibold text-slate-700">
-                  {formatVnd(chartTotalExpense)}
-                </strong>
-              </p>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <NsIcon name="chart-pie" className="h-4 w-4 text-blue-700" />
+              <div className="min-w-0">
+                <h2 className="font-display text-xs sm:text-sm font-bold text-slate-900">
+                  Cơ cấu chi tháng {monthNum}
+                </h2>
+                <p className="text-[10px] text-slate-500 tabular-nums">
+                  {includeEmergencyInChart ? 'Tổng chi (gồm trích quỹ)' : 'Chi sinh hoạt'}:{' '}
+                  <strong className="font-semibold text-slate-700">
+                    {formatVnd(chartTotalExpense)}
+                  </strong>
+                </p>
+              </div>
             </div>
             <span className="text-[10px] text-slate-500 shrink-0">
               {chartCategories.length} mục
             </span>
+          </div>
+
+          {/* Dedicated STUPID (Chi ngu) Monthly Damage Row */}
+          <div className="rounded-lg bg-orange-50/90 border border-orange-200 px-2.5 py-2 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-[11px] font-extrabold text-orange-950 leading-snug">
+                ⚠️ Thiệt hại STUPID:{' '}
+                <span className="text-rose-700 tabular-nums">{formatVnd(summary.stupidTotal)}</span>{' '}
+                <span className="text-orange-800 font-semibold tabular-nums">
+                  ({summary.stupidPctOfLivingExpense.toFixed(1)}%)
+                </span>
+              </p>
+              <p className="text-[10px] text-orange-800 mt-0.5">
+                {summary.stupidCount > 0
+                  ? `${summary.stupidCount} khoản chi ngu trong tháng ${monthNum}`
+                  : `Chưa có chi ngu trong tháng ${monthNum}`}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleToggleStupidFilter}
+              className={`min-h-[26px] px-2 py-0.5 rounded-md text-[10.5px] font-bold transition-colors whitespace-nowrap shrink-0 ${
+                isFilteringStupid
+                  ? 'bg-slate-900 text-white hover:bg-slate-800'
+                  : 'bg-orange-600 text-white hover:bg-orange-700'
+              }`}
+            >
+              {isFilteringStupid ? 'Bỏ lọc' : 'Lọc chi ngu'}
+            </button>
           </div>
 
           {chartCategories.length === 0 ? (
@@ -1073,22 +1227,59 @@ export function FinanceView({
             <div className="space-y-1.5">
               {chartCategories.map((item) => {
                 const isReserve = isEmergencyFundCategory(item.category);
+                const isStupid = isStupidCategory(item.category);
+                const isOtherWarn = isOtherExpenseCategory(item.category) && item.percentage > 10;
                 return (
                   <div key={item.category} className="space-y-0.5">
-                    <div className="flex items-baseline justify-between gap-2 text-[10.5px] sm:text-[11px]">
-                      <span className="font-medium text-slate-800 truncate">{item.category}</span>
-                      <span className="text-slate-600 tabular-nums whitespace-nowrap">
+                    <div className="flex items-center justify-between gap-1.5 text-[10.5px] sm:text-[11px]">
+                      <span className="inline-flex items-center gap-1 font-medium text-slate-800 min-w-0">
+                        <NsIcon
+                          name={getCategoryIconName(item.category)}
+                          className={`h-3 w-3 ${
+                            isStupid
+                              ? 'text-orange-600'
+                              : isReserve
+                              ? 'text-blue-700'
+                              : 'text-slate-500'
+                          }`}
+                        />
+                        <span className={`truncate ${isStupid ? 'font-bold text-orange-950' : ''}`}>
+                          {item.category}
+                        </span>
+                        {isStupid && (
+                          <span className="px-1 py-0.2 rounded bg-orange-100 text-orange-800 text-[9px] font-bold shrink-0">
+                            ⚠️
+                          </span>
+                        )}
+                        {isOtherWarn && (
+                          <span className="px-1 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[9px] font-bold whitespace-nowrap shrink-0">
+                            ⚠️ &gt;10%
+                          </span>
+                        )}
+                      </span>
+                      <span className="text-slate-600 tabular-nums whitespace-nowrap shrink-0">
                         {formatVnd(item.amount)} · {item.percentage}%
                       </span>
                     </div>
-                    <div className="h-1 w-full rounded-full bg-slate-100 overflow-hidden">
+                    <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
                       <div
                         className={`h-full rounded-full transition-all duration-200 ${
-                          isReserve ? 'bg-emerald-600' : 'bg-blue-600'
+                          isReserve
+                            ? 'bg-emerald-600'
+                            : isStupid
+                            ? 'bg-orange-600'
+                            : isOtherWarn
+                            ? 'bg-amber-500'
+                            : 'bg-blue-600'
                         }`}
                         style={{ width: `${Math.max(4, Math.min(100, item.percentage))}%` }}
                       />
                     </div>
+                    {isOtherWarn && (
+                      <p className="text-[9.5px] font-medium text-amber-800">
+                        Mục Chi khác vượt 10% tổng chi — hãy phân loại lại vào đúng nhóm.
+                      </p>
+                    )}
                   </div>
                 );
               })}
@@ -1100,7 +1291,7 @@ export function FinanceView({
             <div className="pt-2 border-t border-slate-100 space-y-1.5">
               <div className="flex items-center justify-between gap-2 rounded-md bg-blue-50/70 border border-blue-100 px-2 py-1.5">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <Shield className="h-3.5 w-3.5 text-blue-700 shrink-0" aria-hidden="true" />
+                  <NsIcon name="shield-check" className="h-3.5 w-3.5 text-blue-700" />
                   <span className="text-[10.5px] font-semibold text-blue-950 truncate">
                     {EMERGENCY_FUND_CATEGORY}
                   </span>
@@ -1206,27 +1397,128 @@ export function FinanceView({
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">Danh mục</label>
-            <div className="flex flex-wrap gap-1.5">
-              {categoriesForForm.map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setFormCategory(cat)}
-                  className={`min-h-[36px] px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                    formCategory === cat
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : isEmergencyFundCategory(cat)
-                      ? 'bg-blue-50/60 text-blue-900 border-blue-200 hover:bg-blue-50'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  {cat}
-                </button>
-              ))}
-            </div>
+          <div className="space-y-2">
+            <label className="block text-xs font-medium text-slate-700">Danh mục</label>
+
+            {formType === 'expense' ? (
+              <div className="space-y-2.5">
+                {EXPENSE_CATEGORY_GROUPS.map((group) => (
+                  <div key={group.id} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10.5px] font-bold text-slate-600 uppercase tracking-wide">
+                        {group.label}
+                      </span>
+                      <span className="text-[10px] text-slate-400">{group.badgeText}</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {group.categories.map((cat) => {
+                        const isSelected = formCategory === cat;
+                        const isStupid = cat === STUPID_CATEGORY;
+                        const isReserve = isEmergencyFundCategory(cat);
+                        return (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => setFormCategory(cat)}
+                            className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors inline-flex items-center gap-1.5 ${
+                              isStupid
+                                ? isSelected
+                                  ? 'bg-orange-600 text-white border-orange-700 shadow-xs'
+                                  : 'bg-orange-50 text-orange-900 border-orange-300 hover:bg-orange-100'
+                                : isSelected
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : isReserve
+                                ? 'bg-blue-50/70 text-blue-900 border-blue-200 hover:bg-blue-50'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            {isStupid ? (
+                              <span aria-hidden="true">⚠️</span>
+                            ) : (
+                              <NsIcon
+                                name={getCategoryIconName(cat)}
+                                className={`h-3.5 w-3.5 ${
+                                  isSelected
+                                    ? 'text-white'
+                                    : isReserve
+                                    ? 'text-blue-700'
+                                    : 'text-slate-500'
+                                }`}
+                              />
+                            )}
+                            <span>{cat}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+
+                {isLegacyFormCategory && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setFormCategory(formCategory)}
+                      className="min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold border bg-slate-900 text-white border-slate-900"
+                    >
+                      {formCategory} (danh mục cũ)
+                    </button>
+                  </div>
+                )}
+
+                {CATEGORY_HINTS[formCategory] && (
+                  <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1.5">
+                    <strong className="text-slate-700">{formCategory}:</strong>{' '}
+                    {CATEGORY_HINTS[formCategory]}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {categoriesForIncomeForm.map((cat) => {
+                  const isSelected = formCategory === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setFormCategory(cat)}
+                      className={`min-h-[36px] px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors inline-flex items-center gap-1.5 ${
+                        isSelected
+                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <NsIcon
+                        name={getCategoryIconName(cat)}
+                        className={`h-3.5 w-3.5 ${isSelected ? 'text-white' : 'text-emerald-700'}`}
+                      />
+                      <span>{cat}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
+
+          {/* Dedicated STUPID (Chi ngu) Reflection Prompt */}
+          {formType === 'expense' && isStupidCategory(formCategory) && (
+            <div className="rounded-xl bg-orange-50 border border-orange-300 p-3 space-y-1.5">
+              <label
+                htmlFor="tx-stupid-lesson"
+                className="block text-xs font-bold text-orange-950"
+              >
+                ⚠️ Lý do / Bài học rút ra để lần sau không lặp lại
+              </label>
+              <input
+                id="tx-stupid-lesson"
+                type="text"
+                value={formStupidLesson}
+                onChange={(e) => setFormStupidLesson(e.target.value)}
+                placeholder="Ví dụ: Mua bốc đồng lúc khuya → Lần sau chờ 24h mới chốt đơn"
+                className="w-full min-h-[40px] rounded-lg border border-orange-300 bg-white px-3 text-xs sm:text-sm text-slate-900 placeholder:text-orange-400 focus:border-orange-600 focus:outline-none focus:ring-2 focus:ring-orange-500/20"
+              />
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -1274,7 +1566,11 @@ export function FinanceView({
               type="text"
               value={formNote}
               onChange={(e) => setFormNote(e.target.value)}
-              placeholder="Ví dụ: Cà phê sáng với khách hàng"
+              placeholder={
+                formType === 'expense' && isStupidCategory(formCategory)
+                  ? 'Ví dụ: Phạt vi phạm giao thông, mua đồ không dùng tới...'
+                  : 'Ví dụ: Đi chợ cuối tuần, cà phê với khách hàng...'
+              }
               className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
             />
           </div>
@@ -1415,8 +1711,11 @@ export function FinanceView({
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 leading-relaxed">
-                Tính từ {runway.essentialMonthsCount} tháng có dữ liệu trên 7 mục bắt buộc:{' '}
-                {ESSENTIAL_EXPENSE_CATEGORIES.join(', ')}.
+                Tính từ {runway.essentialMonthsCount} tháng có dữ liệu trên{' '}
+                {includeFixedDebtInSurvival
+                  ? `Khối 1 + Khối 2 (${ESSENTIAL_EXPENSE_CATEGORIES.join(', ')})`
+                  : `Khối 2 (${FAMILY_ESSENTIAL_CATEGORIES.join(', ')})`}
+                .
               </p>
             </div>
 
@@ -1524,7 +1823,7 @@ export function FinanceView({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Download className="h-3.5 w-3.5" />
+              <NsIcon name="download" className="h-3.5 w-3.5" />
               Tải xuống
             </button>
             <button
@@ -1642,7 +1941,7 @@ export function FinanceView({
                   disabled={exportTransactions.length === 0}
                   className="min-h-[44px] px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
                 >
-                  <FileSpreadsheet className="h-4 w-4" />
+                  <NsIcon name="file-spreadsheet" className="h-4 w-4" />
                   Tải Excel / CSV (.csv)
                 </button>
                 <button
@@ -1651,7 +1950,7 @@ export function FinanceView({
                   disabled={exportTransactions.length === 0}
                   className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
                 >
-                  <Download className="h-4 w-4 text-slate-600" />
+                  <NsIcon name="download" className="h-4 w-4 text-slate-600" />
                   Sao lưu JSON (.json)
                 </button>
               </div>
@@ -1673,7 +1972,7 @@ export function FinanceView({
                   onClick={handleDownloadTemplateCsv}
                   className="min-h-[30px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-blue-700 inline-flex items-center gap-1 transition-colors"
                 >
-                  <Download className="h-3 w-3" />
+                  <NsIcon name="download" className="h-3 w-3" />
                   Tải file mẫu CSV
                 </button>
               </div>

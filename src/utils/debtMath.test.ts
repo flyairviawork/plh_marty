@@ -86,7 +86,7 @@ test('computeRepaymentPreview calculates partial payment and auto-settlement cle
 });
 
 test('suggestDebtExpenseCategory and getRepaymentsForDebt work reliably', () => {
-  assert.equal(suggestDebtExpenseCategory('Vay mua nhà chung cư'), 'Trả nợ nhà');
+  assert.equal(suggestDebtExpenseCategory('Vay mua nhà chung cư'), 'Trả nợ / Lãi vay');
   assert.equal(suggestDebtExpenseCategory('Trả góp xe Mazda CX5'), 'Trả góp xe');
   assert.equal(suggestDebtExpenseCategory('Mượn bạn xoay vốn'), 'Chi khác');
 
