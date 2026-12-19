@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Upload,
 } from 'lucide-react';
@@ -37,10 +37,34 @@ import {
 import { DEFAULT_WALLETS, createItemId } from '../utils/sheetsCodec';
 import { classifyExpenseBlock, computeYearlyFinanceSummary } from '../utils/yearlyFinance';
 import { BottomSheet } from './BottomSheet';
-import { DebtLedgerView, type RecordRepaymentPayload } from './DebtLedgerView';
+import type { RecordRepaymentPayload } from './DebtLedgerView';
 import { NsIcon, getCategoryIconName } from './NsIcon';
 import { RunwayHeroBanner } from './RunwayHeroBanner';
-import { YearlyFinanceOverview } from './YearlyFinanceOverview';
+
+const loadDebtLedgerModule = () => import('./DebtLedgerView');
+const loadYearlyOverviewModule = () => import('./YearlyFinanceOverview');
+
+const DebtLedgerView = lazy(() =>
+  loadDebtLedgerModule().then((m) => ({ default: m.DebtLedgerView }))
+);
+const YearlyFinanceOverview = lazy(() =>
+  loadYearlyOverviewModule().then((m) => ({ default: m.YearlyFinanceOverview }))
+);
+
+function FinanceSubViewSkeleton() {
+  return (
+    <div className="space-y-3 animate-pulse" aria-busy="true" aria-label="Đang tải chế độ xem...">
+      <div className="h-32 rounded-2xl bg-slate-200/70" />
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+        <div className="h-20 rounded-xl bg-slate-200/60" />
+        <div className="h-20 rounded-xl bg-slate-200/60" />
+        <div className="h-20 rounded-xl bg-slate-200/60" />
+        <div className="h-20 rounded-xl bg-slate-200/60" />
+      </div>
+      <div className="h-52 rounded-2xl bg-slate-200/60" />
+    </div>
+  );
+}
 
 const QUICK_AMOUNT_PRESETS = [
   { value: 20_000, label: '+20k' },
@@ -279,14 +303,16 @@ export function FinanceView({
 
   const yearlySummary = useMemo(
     () =>
-      computeYearlyFinanceSummary(transactions, selectedYear, {
-        initialBalance: activeEmergencySettings.emergencyFundInitialBalance,
-        manualEssentialMonthly: activeEmergencySettings.manualEssentialMonthly,
-        useManualEssentialMonthly: activeEmergencySettings.useManualEssentialMonthly,
-        includeFixedDebtInSurvival,
-        targetMonths: 6,
-      }),
-    [transactions, selectedYear, activeEmergencySettings, includeFixedDebtInSurvival]
+      viewMode === 'year'
+        ? computeYearlyFinanceSummary(transactions, selectedYear, {
+            initialBalance: activeEmergencySettings.emergencyFundInitialBalance,
+            manualEssentialMonthly: activeEmergencySettings.manualEssentialMonthly,
+            useManualEssentialMonthly: activeEmergencySettings.useManualEssentialMonthly,
+            includeFixedDebtInSurvival,
+            targetMonths: 6,
+          })
+        : null,
+    [viewMode, transactions, selectedYear, activeEmergencySettings, includeFixedDebtInSurvival]
   );
 
   const monthTransactions = useMemo(
@@ -649,6 +675,8 @@ export function FinanceView({
               type="button"
               role="tab"
               aria-selected={viewMode === 'year'}
+              onMouseEnter={() => void loadYearlyOverviewModule()}
+              onFocus={() => void loadYearlyOverviewModule()}
               onClick={() => {
                 setSelectedYear(yearNum);
                 setViewMode('year');
@@ -665,6 +693,8 @@ export function FinanceView({
               type="button"
               role="tab"
               aria-selected={viewMode === 'debt'}
+              onMouseEnter={() => void loadDebtLedgerModule()}
+              onFocus={() => void loadDebtLedgerModule()}
               onClick={() => setViewMode('debt')}
               className={`min-h-[24px] sm:min-h-[26px] px-2 sm:px-2.5 rounded text-[10.5px] sm:text-xs font-semibold transition-colors whitespace-nowrap ${
                 viewMode === 'debt'
@@ -760,40 +790,44 @@ export function FinanceView({
       </div>
 
       {viewMode === 'debt' ? (
-        <DebtLedgerView
-          debts={debts}
-          repayments={debtRepayments}
-          wallets={wallets}
-          isLoading={isLoading}
-          isSyncing={isSyncing}
-          onInitAndSyncSheets={() => onInitAndSyncSheets?.()}
-          onSaveDebt={(debt, existing) => onSaveDebt?.(debt, existing)}
-          onImportDebts={onImportDebts}
-          onDeleteDebt={(debt) => onDeleteDebt?.(debt)}
-          onRecordRepayment={(payload) => onRecordRepayment?.(payload)}
-        />
-      ) : viewMode === 'year' ? (
-        <YearlyFinanceOverview
-          summary={yearlySummary}
-          isLoading={isLoading}
-          includeFixedDebtInSurvival={includeFixedDebtInSurvival}
-          onToggleIncludeFixedDebt={handleToggleIncludeFixedDebt}
-          onSelectMonth={(mk) => {
-            setMonthKey(mk);
-            setCategoryFilter('all');
-            setTypeFilter('all');
-            setViewMode('month');
-          }}
-          onFilterStupidInMonth={(mk) => {
-            setMonthKey(mk);
-            setTypeFilter('expense');
-            setCategoryFilter('stupid');
-            setViewMode('month');
-          }}
-          onEditTransaction={openEditSheet}
-          onOpenEmergencySettings={openEmergencyFundSheet}
-          onOpenCreateTransaction={() => openCreateSheet('expense')}
-        />
+        <Suspense fallback={<FinanceSubViewSkeleton />}>
+          <DebtLedgerView
+            debts={debts}
+            repayments={debtRepayments}
+            wallets={wallets}
+            isLoading={isLoading}
+            isSyncing={isSyncing}
+            onInitAndSyncSheets={() => onInitAndSyncSheets?.()}
+            onSaveDebt={(debt, existing) => onSaveDebt?.(debt, existing)}
+            onImportDebts={onImportDebts}
+            onDeleteDebt={(debt) => onDeleteDebt?.(debt)}
+            onRecordRepayment={(payload) => onRecordRepayment?.(payload)}
+          />
+        </Suspense>
+      ) : viewMode === 'year' && yearlySummary ? (
+        <Suspense fallback={<FinanceSubViewSkeleton />}>
+          <YearlyFinanceOverview
+            summary={yearlySummary}
+            isLoading={isLoading}
+            includeFixedDebtInSurvival={includeFixedDebtInSurvival}
+            onToggleIncludeFixedDebt={handleToggleIncludeFixedDebt}
+            onSelectMonth={(mk) => {
+              setMonthKey(mk);
+              setCategoryFilter('all');
+              setTypeFilter('all');
+              setViewMode('month');
+            }}
+            onFilterStupidInMonth={(mk) => {
+              setMonthKey(mk);
+              setTypeFilter('expense');
+              setCategoryFilter('stupid');
+              setViewMode('month');
+            }}
+            onEditTransaction={openEditSheet}
+            onOpenEmergencySettings={openEmergencyFundSheet}
+            onOpenCreateTransaction={() => openCreateSheet('expense')}
+          />
+        </Suspense>
       ) : (
         <>
           {/* TOP HERO BANNER: Maximum prominence Survival Runway */}

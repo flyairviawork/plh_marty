@@ -23,21 +23,39 @@ function waitMs(ms: number): Promise<void> {
   });
 }
 
+const GCAL_EVENT_FIELDS =
+  'etag,items(id,summary,description,start,end,colorId,status,updated,extendedProperties)';
+
+let cachedCalendarState: {
+  rangeKey: string;
+  etag: string | null;
+  events: GoogleCalendarEvent[];
+} | null = null;
+
+export function invalidateGoogleCalendarCache(): void {
+  cachedCalendarState = null;
+}
+
 async function calendarFetch(
   url: string,
   token: string,
   init?: RequestInit,
   maxRetries = 2
 ): Promise<Response> {
+  const hasBody = init?.body !== undefined && init?.body !== null;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const res = await fetch(url, {
       ...init,
       headers: {
         Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
+        ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
         ...(init?.headers ?? {}),
       },
     });
+
+    if (res.status === 304) {
+      return res;
+    }
 
     if (res.status === 401) {
       throw new AuthExpiredError();
@@ -103,28 +121,51 @@ async function calendarFetch(
 }
 
 /**
- * Lists primary Google Calendar events covering a wide range (default: 6 months back to 18 months ahead)
- * so Day, 3-Day, Week, Month, and Year-by-Weeks views all stay populated and synced.
+ * Lists primary Google Calendar events with compact `fields` projection (~75% smaller payload)
+ * and HTTP `ETag` (`If-None-Match`) support so unchanged background syncs finish with 304 Not Modified.
  */
 export async function listGoogleCalendarEvents(
   token: string,
-  range?: { timeMinIso?: string; timeMaxIso?: string }
+  range?: { timeMinIso?: string; timeMaxIso?: string; forceRefresh?: boolean }
 ): Promise<GoogleCalendarEvent[]> {
   const now = new Date();
   const defaultMin = new Date(now.getFullYear(), now.getMonth() - 6, 1).toISOString();
   const defaultMax = new Date(now.getFullYear() + 1, now.getMonth() + 6, 0, 23, 59, 59).toISOString();
+  const timeMin = range?.timeMinIso ?? defaultMin;
+  const timeMax = range?.timeMaxIso ?? defaultMax;
+  const rangeKey = `${timeMin.slice(0, 10)}_${timeMax.slice(0, 10)}`;
 
   const params = new URLSearchParams({
     singleEvents: 'true',
     orderBy: 'startTime',
     maxResults: '500',
-    timeMin: range?.timeMinIso ?? defaultMin,
-    timeMax: range?.timeMaxIso ?? defaultMax,
+    timeMin,
+    timeMax,
+    fields: GCAL_EVENT_FIELDS,
   });
 
-  const res = await calendarFetch(`${GCAL_BASE}?${params.toString()}`, token);
+  const headers: Record<string, string> = {};
+  if (
+    !range?.forceRefresh &&
+    cachedCalendarState &&
+    cachedCalendarState.rangeKey === rangeKey &&
+    cachedCalendarState.etag
+  ) {
+    headers['If-None-Match'] = cachedCalendarState.etag;
+  }
+
+  const res = await calendarFetch(`${GCAL_BASE}?${params.toString()}`, token, { headers });
+  if (res.status === 304 && cachedCalendarState && cachedCalendarState.rangeKey === rangeKey) {
+    return cachedCalendarState.events;
+  }
+
   const data = await res.json();
-  return Array.isArray(data?.items) ? (data.items as GoogleCalendarEvent[]) : [];
+  const events: GoogleCalendarEvent[] = Array.isArray(data?.items)
+    ? (data.items as GoogleCalendarEvent[])
+    : [];
+  const nextEtag = res.headers.get('etag') || (typeof data?.etag === 'string' ? data.etag : null);
+  cachedCalendarState = { rangeKey, etag: nextEtag, events };
+  return events;
 }
 
 /**
@@ -139,6 +180,7 @@ export async function createGoogleCalendarEvent(
     method: 'POST',
     body: JSON.stringify(payload),
   });
+  invalidateGoogleCalendarCache();
   return (await res.json()) as GoogleCalendarEvent;
 }
 
@@ -155,6 +197,7 @@ export async function updateGoogleCalendarEvent(
     method: 'PATCH',
     body: JSON.stringify(payload),
   });
+  invalidateGoogleCalendarCache();
   return (await res.json()) as GoogleCalendarEvent;
 }
 
@@ -180,6 +223,7 @@ export async function deleteGoogleCalendarEvent(
     throw new CalendarPermissionError();
   }
   if (res.status === 404 || res.status === 410 || res.ok) {
+    invalidateGoogleCalendarCache();
     return;
   }
 

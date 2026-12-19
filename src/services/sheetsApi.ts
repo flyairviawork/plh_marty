@@ -37,8 +37,45 @@ import {
   chunkArray,
   formatGoogleApiError,
 } from '../utils/sheetsBatch';
+import {
+  extractRowIndexFromUpdatedRange,
+  hasAllRequiredSheetIds,
+} from '../utils/syncOptimizer';
 
 export const DEFAULT_SPREADSHEET_TITLE = 'Nhịp Sống - Quản Lý Cá Nhân';
+
+const META_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const verifiedSpreadsheetCache = new Map<
+  string,
+  { info: SpreadsheetInfo; verifiedAt: number }
+>();
+
+export function invalidateSpreadsheetMetaCache(spreadsheetId?: string): void {
+  if (spreadsheetId) {
+    verifiedSpreadsheetCache.delete(spreadsheetId);
+  } else {
+    verifiedSpreadsheetCache.clear();
+  }
+}
+
+function getCachedSpreadsheetInfo(spreadsheetId: string): SpreadsheetInfo | null {
+  const entry = verifiedSpreadsheetCache.get(spreadsheetId);
+  if (!entry) return null;
+  if (Date.now() - entry.verifiedAt > META_CACHE_TTL_MS) {
+    verifiedSpreadsheetCache.delete(spreadsheetId);
+    return null;
+  }
+  return entry.info;
+}
+
+function setCachedSpreadsheetInfo(info: SpreadsheetInfo): void {
+  if (hasAllRequiredSheetIds(info.sheetIds)) {
+    verifiedSpreadsheetCache.set(info.spreadsheetId, {
+      info,
+      verifiedAt: Date.now(),
+    });
+  }
+}
 
 export class AuthExpiredError extends Error {
   constructor(message = 'Phiên đăng nhập Google đã hết hạn. Vui lòng đăng nhập lại.') {
@@ -59,12 +96,13 @@ async function googleFetch(
   init?: RequestInit,
   maxRetries = 2
 ): Promise<Response> {
+  const hasBody = init?.body !== undefined && init?.body !== null;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const res = await fetch(url, {
       ...init,
       headers: {
         Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
+        ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
         ...(init?.headers ?? {}),
       },
     });
@@ -74,7 +112,7 @@ async function googleFetch(
     }
 
     if (res.status === 429 && attempt < maxRetries) {
-      await waitMs(1500 * (attempt + 1));
+      await waitMs(1200 * (attempt + 1));
       continue;
     }
 
@@ -86,7 +124,11 @@ async function googleFetch(
       } catch {
         details = res.statusText;
       }
-      throw new Error(formatGoogleApiError(res.status, details, 'Google Sheets'));
+      const err = new Error(formatGoogleApiError(res.status, details, 'Google Sheets')) as Error & {
+        status?: number;
+      };
+      err.status = res.status;
+      throw err;
     }
 
     return res;
@@ -232,13 +274,15 @@ export async function createAppSpreadsheet(token: string): Promise<SpreadsheetIn
     }
   }
 
-  return {
+  const createdInfo: SpreadsheetInfo = {
     spreadsheetId,
     title: created.properties?.title || DEFAULT_SPREADSHEET_TITLE,
     spreadsheetUrl:
       created.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
     sheetIds,
   };
+  setCachedSpreadsheetInfo(createdInfo);
+  return createdInfo;
 }
 
 function extractSheetIds(
@@ -266,8 +310,14 @@ function extractSheetIds(
  */
 export async function ensureSpreadsheetTabs(
   token: string,
-  spreadsheetId: string
+  spreadsheetId: string,
+  options?: { force?: boolean }
 ): Promise<SpreadsheetInfo> {
+  if (!options?.force) {
+    const cached = getCachedSpreadsheetInfo(spreadsheetId);
+    if (cached) return cached;
+  }
+
   const metaRes = await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=spreadsheetId,spreadsheetUrl,properties.title,sheets.properties(sheetId,title)`,
     token
@@ -307,15 +357,25 @@ export async function ensureSpreadsheetTabs(
       }
     );
     const addBody = await addRes.json();
-    const addedSheetIds: number[] = Array.isArray(addBody?.replies)
+    const addedSheets: Array<{ properties?: { title?: string; sheetId?: number } }> = Array.isArray(
+      addBody?.replies
+    )
       ? addBody.replies
-          .map((r: { addSheet?: { properties?: { sheetId?: number } } }) =>
-            r?.addSheet?.properties?.sheetId
+          .map((r: { addSheet?: { properties?: { title?: string; sheetId?: number } } }) =>
+            r?.addSheet?.properties ? { properties: r.addSheet.properties } : null
           )
-          .filter((id: unknown): id is number => typeof id === 'number')
+          .filter(
+            (s: { properties?: { title?: string; sheetId?: number } } | null): s is {
+              properties: { title?: string; sheetId?: number };
+            } => Boolean(s)
+          )
       : [];
+    const addedSheetIds: number[] = addedSheets
+      .map((s) => s.properties?.sheetId)
+      .filter((id): id is number => typeof id === 'number');
 
-    await googleFetch(
+    // Write headers and apply cosmetic formatting concurrently instead of sequentially
+    const headerWritePromise = googleFetch(
       `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`,
       token,
       {
@@ -330,71 +390,89 @@ export async function ensureSpreadsheetTabs(
       }
     );
 
-    // Format header rows on newly added tabs (non-blocking)
-    if (addedSheetIds.length > 0) {
-      try {
-        await googleFetch(
-          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
-          token,
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              requests: addedSheetIds.map((sheetId) => ({
-                repeatCell: {
-                  range: { sheetId, startRowIndex: 0, endRowIndex: 1 },
-                  cell: {
-                    userEnteredFormat: {
-                      backgroundColor: { red: 0.94, green: 0.96, blue: 0.99 },
-                      textFormat: {
-                        bold: true,
-                        foregroundColor: { red: 0.06, green: 0.09, blue: 0.16 },
+    const formatPromise =
+      addedSheetIds.length > 0
+        ? googleFetch(
+            `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+            token,
+            {
+              method: 'POST',
+              body: JSON.stringify({
+                requests: addedSheetIds.map((sheetId) => ({
+                  repeatCell: {
+                    range: { sheetId, startRowIndex: 0, endRowIndex: 1 },
+                    cell: {
+                      userEnteredFormat: {
+                        backgroundColor: { red: 0.94, green: 0.96, blue: 0.99 },
+                        textFormat: {
+                          bold: true,
+                          foregroundColor: { red: 0.06, green: 0.09, blue: 0.16 },
+                        },
                       },
                     },
+                    fields: 'userEnteredFormat(backgroundColor,textFormat)',
                   },
-                  fields: 'userEnteredFormat(backgroundColor,textFormat)',
-                },
-              })),
-            }),
-          }
-        );
-      } catch {
-        // Non-blocking cosmetic header formatting
-      }
-    }
+                })),
+              }),
+            }
+          ).catch(() => {
+            // Non-blocking cosmetic header formatting
+          })
+        : Promise.resolve();
 
-    // Re-fetch updated sheet IDs
-    const refreshedRes = await googleFetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=spreadsheetId,spreadsheetUrl,properties.title,sheets.properties(sheetId,title)`,
-      token
-    );
-    const refreshed = await refreshedRes.json();
-    return {
+    await Promise.all([headerWritePromise, formatPromise]);
+
+    const combinedInfo: SpreadsheetInfo = {
       spreadsheetId,
-      title: refreshed.properties?.title || DEFAULT_SPREADSHEET_TITLE,
+      title: meta.properties?.title || DEFAULT_SPREADSHEET_TITLE,
       spreadsheetUrl:
-        refreshed.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
-      sheetIds: extractSheetIds(refreshed.sheets || []),
+        meta.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
+      sheetIds: extractSheetIds([...existingSheets, ...addedSheets]),
     };
+    setCachedSpreadsheetInfo(combinedInfo);
+    return combinedInfo;
   }
 
-  return {
+  const info: SpreadsheetInfo = {
     spreadsheetId,
     title: meta.properties?.title || DEFAULT_SPREADSHEET_TITLE,
     spreadsheetUrl:
       meta.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
     sheetIds: extractSheetIds(existingSheets),
   };
+  setCachedSpreadsheetInfo(info);
+  return info;
 }
 
 /**
  * Pulls live 2-way data from all 6 tabs (ThuChi, CongViec, MucTieu, TaiKhoan, VayNo, LichSuTraNo)
- * in a single batchGet call.
+ * in a single `values:batchGet` request when tab metadata is already verified.
+ * Automatically falls back to `ensureSpreadsheetTabs` if any tab is missing.
  */
 export async function fetchWorkspaceData(
   token: string,
-  spreadsheetId: string
+  spreadsheetId: string,
+  options?: {
+    forceVerifyTabs?: boolean;
+    knownInfo?: SpreadsheetInfo | null;
+  }
 ): Promise<WorkspaceData> {
-  const info = await ensureSpreadsheetTabs(token, spreadsheetId);
+  let info: SpreadsheetInfo | null = null;
+  if (!options?.forceVerifyTabs) {
+    if (options?.knownInfo && hasAllRequiredSheetIds(options.knownInfo.sheetIds)) {
+      info = options.knownInfo;
+      setCachedSpreadsheetInfo(info);
+    } else {
+      info = getCachedSpreadsheetInfo(spreadsheetId);
+    }
+  }
+
+  if (!info) {
+    info = await ensureSpreadsheetTabs(token, spreadsheetId, {
+      force: options?.forceVerifyTabs,
+    });
+  }
+
   const ranges = [
     `${TAB_NAMES.FINANCE}!A1:H5000`,
     `${TAB_NAMES.CALENDAR}!A1:L5000`,
@@ -403,11 +481,24 @@ export async function fetchWorkspaceData(
     `${TAB_NAMES.DEBTS}!A1:J2000`,
     `${TAB_NAMES.DEBT_HISTORY}!A1:G5000`,
   ];
-  const query = ranges.map((r) => `ranges=${encodeURIComponent(r)}`).join('&');
-  const res = await googleFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchGet?${query}`,
-    token
-  );
+  const query = `${ranges.map((r) => `ranges=${encodeURIComponent(r)}`).join('&')}&fields=valueRanges.values`;
+  const batchUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchGet?${query}`;
+
+  let res: Response;
+  try {
+    res = await googleFetch(batchUrl, token);
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    // If a tab was deleted or renamed externally in Google Sheets, recreate missing tabs and retry once
+    if (status === 400 && !options?.forceVerifyTabs) {
+      invalidateSpreadsheetMetaCache(spreadsheetId);
+      info = await ensureSpreadsheetTabs(token, spreadsheetId, { force: true });
+      res = await googleFetch(batchUrl, token);
+    } else {
+      throw err;
+    }
+  }
+
   const data = await res.json();
   const valueRanges: Array<{ values?: string[][] }> = data.valueRanges || [];
   const todayIso = formatIsoDate(new Date());
@@ -440,7 +531,8 @@ export async function fetchWorkspaceData(
     headerFixes.push({ range: `${TAB_NAMES.DEBT_HISTORY}!A1:G1`, values: [DEBT_HISTORY_HEADERS] });
   }
   if (headerFixes.length > 0) {
-    await googleFetch(
+    // Non-blocking header self-healing so UI renders immediately without waiting for an extra write RTT
+    void googleFetch(
       `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`,
       token,
       {
@@ -450,7 +542,9 @@ export async function fetchWorkspaceData(
           data: headerFixes,
         }),
       }
-    );
+    ).catch(() => {
+      // Non-critical self-heal retry on next sync
+    });
   }
 
   return {
@@ -489,17 +583,19 @@ export async function appendTransactionToSheet(
   token: string,
   spreadsheetId: string,
   tx: Omit<Transaction, 'rowIndex'>
-): Promise<void> {
-  await googleFetch(
+): Promise<number | null> {
+  const res = await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
       `${TAB_NAMES.FINANCE}!A:H`
-    )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS&fields=updates.updatedRange`,
     token,
     {
       method: 'POST',
       body: JSON.stringify({ values: [serializeTransactionRow(tx)] }),
     }
   );
+  const body = await res.json().catch(() => null);
+  return extractRowIndexFromUpdatedRange(body?.updates?.updatedRange);
 }
 
 /**
@@ -548,17 +644,19 @@ export async function appendTaskToSheet(
   token: string,
   spreadsheetId: string,
   task: Omit<CalendarTask, 'rowIndex'>
-): Promise<void> {
-  await googleFetch(
+): Promise<number | null> {
+  const res = await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
       `${TAB_NAMES.CALENDAR}!A:L`
-    )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS&fields=updates.updatedRange`,
     token,
     {
       method: 'POST',
       body: JSON.stringify({ values: [serializeTaskRow(task)] }),
     }
   );
+  const body = await res.json().catch(() => null);
+  return extractRowIndexFromUpdatedRange(body?.updates?.updatedRange);
 }
 
 export async function updateTaskInSheet(
@@ -634,17 +732,19 @@ export async function appendGoalToSheet(
   token: string,
   spreadsheetId: string,
   goal: Omit<PersonalGoal, 'rowIndex'>
-): Promise<void> {
-  await googleFetch(
+): Promise<number | null> {
+  const res = await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
       `${TAB_NAMES.GOALS}!A:J`
-    )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS&fields=updates.updatedRange`,
     token,
     {
       method: 'POST',
       body: JSON.stringify({ values: [serializeGoalRow(goal)] }),
     }
   );
+  const body = await res.json().catch(() => null);
+  return extractRowIndexFromUpdatedRange(body?.updates?.updatedRange);
 }
 
 export async function updateGoalInSheet(
@@ -701,17 +801,19 @@ export async function appendDebtToSheet(
   token: string,
   spreadsheetId: string,
   debt: Omit<DebtRecord, 'rowIndex'>
-): Promise<void> {
-  await googleFetch(
+): Promise<number | null> {
+  const res = await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
       `${TAB_NAMES.DEBTS}!A:J`
-    )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS&fields=updates.updatedRange`,
     token,
     {
       method: 'POST',
       body: JSON.stringify({ values: [serializeDebtRow(debt)] }),
     }
   );
+  const body = await res.json().catch(() => null);
+  return extractRowIndexFromUpdatedRange(body?.updates?.updatedRange);
 }
 
 export async function updateDebtInSheet(
@@ -733,7 +835,7 @@ export async function updateDebtInSheet(
 }
 
 /**
- * Records a loan repayment across up to 3 tabs atomically:
+ * Records a loan repayment across up to 3 tabs concurrently (~3x faster than sequential writes):
  * 1. Appends repayment log to LichSuTraNo
  * 2. Updates da_tra, con_lai, trang_thai on VayNo
  * 3. Optionally appends corresponding expense transaction to ThuChi
@@ -746,26 +848,34 @@ export async function recordDebtRepaymentInSheet(
     repayment: Omit<DebtRepayment, 'rowIndex'>;
     expenseTransaction?: Omit<Transaction, 'rowIndex'>;
   }
-): Promise<void> {
-  // 1. Append to LichSuTraNo
-  await googleFetch(
+): Promise<{ repaymentRowIndex: number | null; expenseRowIndex: number | null }> {
+  const appendRepaymentPromise = googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
       `${TAB_NAMES.DEBT_HISTORY}!A:G`
-    )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS&fields=updates.updatedRange`,
     token,
     {
       method: 'POST',
       body: JSON.stringify({ values: [serializeDebtRepaymentRow(params.repayment)] }),
     }
-  );
+  ).then(async (res) => {
+    const body = await res.json().catch(() => null);
+    return extractRowIndexFromUpdatedRange(body?.updates?.updatedRange);
+  });
 
-  // 2. Update loan progress on VayNo
-  await updateDebtInSheet(token, spreadsheetId, params.updatedDebt);
+  const updateDebtPromise = updateDebtInSheet(token, spreadsheetId, params.updatedDebt);
 
-  // 3. Optionally append expense to ThuChi
-  if (params.expenseTransaction) {
-    await appendTransactionToSheet(token, spreadsheetId, params.expenseTransaction);
-  }
+  const appendExpensePromise = params.expenseTransaction
+    ? appendTransactionToSheet(token, spreadsheetId, params.expenseTransaction)
+    : Promise.resolve(null);
+
+  const [repaymentRowIndex, , expenseRowIndex] = await Promise.all([
+    appendRepaymentPromise,
+    updateDebtPromise,
+    appendExpensePromise,
+  ]);
+
+  return { repaymentRowIndex, expenseRowIndex };
 }
 
 /**

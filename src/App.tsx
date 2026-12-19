@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   FolderOpen,
@@ -15,6 +15,7 @@ import type {
   DriveSpreadsheetItem,
   PersonalGoal,
   SheetIdsMap,
+  SpreadsheetInfo,
   Transaction,
 } from './types';
 import {
@@ -39,6 +40,7 @@ import {
   ensureSpreadsheetTabs,
   fetchWorkspaceData,
   findAppSpreadsheet,
+  invalidateSpreadsheetMetaCache,
   listAppSpreadsheets,
   recordDebtRepaymentInSheet,
   saveAccountProfileToSheet,
@@ -52,6 +54,7 @@ import {
   CalendarPermissionError,
   createGoogleCalendarEvent,
   deleteGoogleCalendarEvent,
+  invalidateGoogleCalendarCache,
   listGoogleCalendarEvents,
   updateGoogleCalendarEvent,
 } from './services/googleCalendarApi';
@@ -65,6 +68,13 @@ import {
 } from './utils/googleCalendarMapper';
 import { DEFAULT_ACCOUNT_PROFILE, TAB_NAMES, createItemId } from './utils/sheetsCodec';
 import {
+  applyRowDeletionShift,
+  hasAllRequiredSheetIds,
+  runWithConcurrency,
+  shouldSkipAutoSync,
+  upsertRowItem,
+} from './utils/syncOptimizer';
+import {
   clearLastActiveTab,
   clearWorkspaceCache,
   loadLastActiveTab,
@@ -73,15 +83,50 @@ import {
   saveWorkspaceCache,
 } from './utils/workspaceCache';
 import { SignedOutLanding } from './components/SignedOutLanding';
-import { SheetSetupScreen } from './components/SheetSetupScreen';
-import { FinanceView, type EmergencyFundSettings } from './components/FinanceView';
+import type { EmergencyFundSettings } from './components/FinanceView';
 import type { RecordRepaymentPayload } from './components/DebtLedgerView';
-import { CalendarView } from './components/CalendarView';
-import { GoalsView } from './components/GoalsView';
-import { SyncSettingsView } from './components/SyncSettingsView';
-import { AccountView } from './components/AccountView';
 import { ConfirmActionDialog } from './components/ConfirmActionDialog';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+
+const loadSheetSetupModule = () => import('./components/SheetSetupScreen');
+const loadFinanceModule = () => import('./components/FinanceView');
+const loadCalendarModule = () => import('./components/CalendarView');
+const loadGoalsModule = () => import('./components/GoalsView');
+const loadSyncSettingsModule = () => import('./components/SyncSettingsView');
+const loadAccountModule = () => import('./components/AccountView');
+
+const SheetSetupScreen = lazy(() =>
+  loadSheetSetupModule().then((m) => ({ default: m.SheetSetupScreen }))
+);
+const FinanceView = lazy(() => loadFinanceModule().then((m) => ({ default: m.FinanceView })));
+const CalendarView = lazy(() => loadCalendarModule().then((m) => ({ default: m.CalendarView })));
+const GoalsView = lazy(() => loadGoalsModule().then((m) => ({ default: m.GoalsView })));
+const SyncSettingsView = lazy(() =>
+  loadSyncSettingsModule().then((m) => ({ default: m.SyncSettingsView }))
+);
+const AccountView = lazy(() => loadAccountModule().then((m) => ({ default: m.AccountView })));
+
+function preloadTabChunk(tab: ActiveTab): void {
+  if (tab === 'finance') void loadFinanceModule();
+  else if (tab === 'calendar') void loadCalendarModule();
+  else if (tab === 'goals') void loadGoalsModule();
+  else if (tab === 'sync') void loadSyncSettingsModule();
+  else if (tab === 'account') void loadAccountModule();
+}
+
+function TabViewSkeleton() {
+  return (
+    <div className="space-y-3 py-2 animate-pulse" aria-busy="true" aria-label="Đang tải trang...">
+      <div className="h-24 rounded-2xl bg-slate-200/70" />
+      <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5">
+        <div className="h-20 rounded-xl bg-slate-200/60" />
+        <div className="h-20 rounded-xl bg-slate-200/60" />
+        <div className="h-20 rounded-xl bg-slate-200/60 hidden lg:block" />
+      </div>
+      <div className="h-64 rounded-2xl bg-slate-200/60" />
+    </div>
+  );
+}
 
 const SHEET_ID_STORAGE_PREFIX = 'nhipsong_sheet_id_';
 const GCAL_SYNC_PREF_KEY = 'nhipsong_gcal_sync_enabled_v1';
@@ -169,6 +214,69 @@ export default function App() {
   const [autoSyncEnabled, setAutoSyncEnabled] = useState(true);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  // Sync deduplication, auto-sync throttling, and latest snapshot ref for instant post-write cache persistence
+  const inFlightSyncRef = useRef<Promise<void> | null>(null);
+  const lastSyncAtMsRef = useRef<number>(0);
+  const workspaceRef = useRef({
+    spreadsheetId: null as string | null,
+    spreadsheetTitle: DEFAULT_SPREADSHEET_TITLE,
+    spreadsheetUrl: '',
+    sheetIds: {} as SheetIdsMap,
+    transactions: [] as Transaction[],
+    tasks: [] as CalendarTask[],
+    goals: [] as PersonalGoal[],
+    debts: [] as DebtRecord[],
+    debtRepayments: [] as DebtRepayment[],
+    accountProfile: DEFAULT_ACCOUNT_PROFILE,
+  });
+
+  workspaceRef.current = {
+    spreadsheetId,
+    spreadsheetTitle,
+    spreadsheetUrl,
+    sheetIds,
+    transactions,
+    tasks,
+    goals,
+    debts,
+    debtRepayments,
+    accountProfile,
+  };
+
+  const persistLocalSnapshot = useCallback(
+    (
+      patch: Partial<{
+        transactions: Transaction[];
+        tasks: CalendarTask[];
+        goals: PersonalGoal[];
+        debts: DebtRecord[];
+        debtRepayments: DebtRepayment[];
+        accountProfile: AccountProfile;
+      }>
+    ) => {
+      const syncedTime = formatTimeNow();
+      setLastSyncedAt(syncedTime);
+      lastSyncAtMsRef.current = Date.now();
+      const snap = workspaceRef.current;
+      if (user?.email && snap.spreadsheetId) {
+        saveWorkspaceCache(user.email, {
+          spreadsheetId: snap.spreadsheetId,
+          spreadsheetTitle: snap.spreadsheetTitle,
+          spreadsheetUrl: snap.spreadsheetUrl,
+          sheetIds: snap.sheetIds,
+          transactions: patch.transactions ?? snap.transactions,
+          tasks: patch.tasks ?? snap.tasks,
+          goals: patch.goals ?? snap.goals,
+          debts: patch.debts ?? snap.debts,
+          debtRepayments: patch.debtRepayments ?? snap.debtRepayments,
+          accountProfile: patch.accountProfile ?? snap.accountProfile,
+          lastSyncedAt: syncedTime,
+        });
+      }
+    },
+    [user?.email]
+  );
 
   const mergedCalendarTasks = useMemo(
     () => mergeTasksWithGoogleEvents(tasks, googleEvents),
@@ -283,12 +391,15 @@ export default function App() {
     return unsubscribe;
   }, []);
 
-  // Pull live events from user's primary Google Calendar
+  // Pull live events from user's primary Google Calendar (uses ETag 304 when unchanged)
   const loadGoogleCalendar = useCallback(
-    async (activeToken: string): Promise<GoogleCalendarEvent[] | null> => {
+    async (
+      activeToken: string,
+      forceRefresh = false
+    ): Promise<GoogleCalendarEvent[] | null> => {
       setIsSyncingCalendar(true);
       try {
-        const events = await listGoogleCalendarEvents(activeToken);
+        const events = await listGoogleCalendarEvents(activeToken, { forceRefresh });
         setGoogleEvents(events);
         setCalendarPermissionNeeded(false);
         return events;
@@ -308,68 +419,153 @@ export default function App() {
   );
 
   // Load workspace data from a connected Google Sheet (+ Google Calendar in parallel)
+  // Deduplicates in-flight requests and skips redundant tab metadata round-trips when verified.
   const loadFromSheet = useCallback(
-    async (activeToken: string, targetSheetId: string, showSpinner = false) => {
-      if (showSpinner) setIsInitialDataLoad(true);
-      setIsSyncing(true);
-      setSyncError(null);
-      // Pull Google Calendar events concurrently without blocking Google Sheets
-      void loadGoogleCalendar(activeToken);
-      try {
-        const data = await fetchWorkspaceData(activeToken, targetSheetId);
-        const syncedTime = formatTimeNow();
-        setTransactions(data.transactions);
-        setTasks(data.tasks);
-        setGoals(data.goals);
-        setDebts(data.debts);
-        setDebtRepayments(data.debtRepayments);
-        setAccountProfile(data.accountProfile);
-        if (!hasAppliedDefaultTabRef.current) {
-          hasAppliedDefaultTabRef.current = true;
-          const savedTab = loadLastActiveTab(user?.email);
-          setActiveTab(savedTab ?? data.accountProfile.defaultTab);
-        }
-        setSheetIds(data.sheetIds);
-        setSpreadsheetTitle(data.spreadsheetTitle);
-        setSpreadsheetUrl(data.spreadsheetUrl);
-        setLastSyncedAt(syncedTime);
-
-        if (user?.email) {
-          saveWorkspaceCache(user.email, {
-            spreadsheetId: targetSheetId,
-            spreadsheetTitle: data.spreadsheetTitle,
-            spreadsheetUrl: data.spreadsheetUrl,
-            sheetIds: data.sheetIds,
-            transactions: data.transactions,
-            tasks: data.tasks,
-            goals: data.goals,
-            debts: data.debts,
-            debtRepayments: data.debtRepayments,
-            accountProfile: data.accountProfile,
-            lastSyncedAt: syncedTime,
-          });
-        }
-      } catch (err) {
-        if (!handleAuthError(err)) {
-          setSyncError(
-            err instanceof Error
-              ? err.message
-              : 'Không thể đồng bộ dữ liệu từ Google Sheets. Vui lòng thử lại.'
-          );
-        }
-      } finally {
-        setIsSyncing(false);
-        setIsInitialDataLoad(false);
+    async (
+      activeToken: string,
+      targetSheetId: string,
+      showSpinner = false,
+      options?: {
+        includeCalendar?: boolean;
+        forceVerifyTabs?: boolean;
+        knownInfo?: SpreadsheetInfo | null;
       }
+    ) => {
+      if (inFlightSyncRef.current && !options?.forceVerifyTabs) {
+        return inFlightSyncRef.current;
+      }
+
+      const runSync = async () => {
+        if (showSpinner) setIsInitialDataLoad(true);
+        setIsSyncing(true);
+        setSyncError(null);
+
+        // Pull Google Calendar events concurrently without blocking Google Sheets
+        if (options?.includeCalendar !== false) {
+          void loadGoogleCalendar(activeToken, Boolean(options?.forceVerifyTabs));
+        }
+
+        const currentSnap = workspaceRef.current;
+        const knownInfo: SpreadsheetInfo | null =
+          options?.knownInfo ??
+          (currentSnap.spreadsheetId === targetSheetId &&
+          hasAllRequiredSheetIds(currentSnap.sheetIds)
+            ? {
+                spreadsheetId: targetSheetId,
+                title: currentSnap.spreadsheetTitle,
+                spreadsheetUrl: currentSnap.spreadsheetUrl,
+                sheetIds: currentSnap.sheetIds,
+              }
+            : null);
+
+        try {
+          const data = await fetchWorkspaceData(activeToken, targetSheetId, {
+            forceVerifyTabs: options?.forceVerifyTabs,
+            knownInfo,
+          });
+          const syncedTime = formatTimeNow();
+          lastSyncAtMsRef.current = Date.now();
+          setTransactions(data.transactions);
+          setTasks(data.tasks);
+          setGoals(data.goals);
+          setDebts(data.debts);
+          setDebtRepayments(data.debtRepayments);
+          setAccountProfile(data.accountProfile);
+          if (!hasAppliedDefaultTabRef.current) {
+            hasAppliedDefaultTabRef.current = true;
+            const savedTab = loadLastActiveTab(user?.email);
+            setActiveTab(savedTab ?? data.accountProfile.defaultTab);
+          }
+          setSheetIds(data.sheetIds);
+          setSpreadsheetTitle(data.spreadsheetTitle);
+          setSpreadsheetUrl(data.spreadsheetUrl);
+          setLastSyncedAt(syncedTime);
+
+          if (user?.email) {
+            saveWorkspaceCache(user.email, {
+              spreadsheetId: targetSheetId,
+              spreadsheetTitle: data.spreadsheetTitle,
+              spreadsheetUrl: data.spreadsheetUrl,
+              sheetIds: data.sheetIds,
+              transactions: data.transactions,
+              tasks: data.tasks,
+              goals: data.goals,
+              debts: data.debts,
+              debtRepayments: data.debtRepayments,
+              accountProfile: data.accountProfile,
+              lastSyncedAt: syncedTime,
+            });
+          }
+        } catch (err) {
+          if (!handleAuthError(err)) {
+            setSyncError(
+              err instanceof Error
+                ? err.message
+                : 'Không thể đồng bộ dữ liệu từ Google Sheets. Vui lòng thử lại.'
+            );
+          }
+        } finally {
+          setIsSyncing(false);
+          setIsInitialDataLoad(false);
+        }
+      };
+
+      const promise = runSync().finally(() => {
+        if (inFlightSyncRef.current === promise) {
+          inFlightSyncRef.current = null;
+        }
+      });
+      inFlightSyncRef.current = promise;
+      return promise;
     },
     [handleAuthError, loadGoogleCalendar, user?.email]
   );
 
-  // Auto-discover user's spreadsheet after sign-in
+  // Auto-discover user's spreadsheet after sign-in with instant Stale-While-Revalidate cache hydration
   const discoverOrConnectSheet = useCallback(
     async (activeToken: string, activeUser: User) => {
-      setIsDiscoveringSheet(true);
       setSyncError(null);
+
+      // Instant hydration from local cache if available: renders workspace in <50ms while syncing live data in background
+      const cached = loadWorkspaceCache(activeUser.email);
+      if (cached && cached.spreadsheetId) {
+        setSpreadsheetId(cached.spreadsheetId);
+        setSpreadsheetTitle(cached.spreadsheetTitle);
+        setSpreadsheetUrl(cached.spreadsheetUrl);
+        setSheetIds(cached.sheetIds);
+        setTransactions(cached.transactions);
+        setTasks(cached.tasks);
+        setGoals(cached.goals);
+        setDebts(cached.debts ?? []);
+        setDebtRepayments(cached.debtRepayments ?? []);
+        setAccountProfile(cached.accountProfile);
+        setLastSyncedAt(cached.lastSyncedAt);
+        if (!hasAppliedDefaultTabRef.current) {
+          hasAppliedDefaultTabRef.current = true;
+          const savedTab = loadLastActiveTab(activeUser.email);
+          setActiveTab(savedTab ?? cached.accountProfile.defaultTab);
+        }
+        setHasDiscoveredSheet(true);
+        setIsDiscoveringSheet(false);
+
+        const knownInfo: SpreadsheetInfo | null = hasAllRequiredSheetIds(cached.sheetIds)
+          ? {
+              spreadsheetId: cached.spreadsheetId,
+              title: cached.spreadsheetTitle,
+              spreadsheetUrl: cached.spreadsheetUrl,
+              sheetIds: cached.sheetIds,
+            }
+          : null;
+
+        // Refresh live Sheets + Drive list in parallel without blocking UI
+        void listAppSpreadsheets(activeToken)
+          .then((files) => setDriveFiles(files))
+          .catch(() => {});
+        await loadFromSheet(activeToken, cached.spreadsheetId, false, { knownInfo });
+        return;
+      }
+
+      setIsDiscoveringSheet(true);
       try {
         // List spreadsheets linked with this app in Google Drive
         listAppSpreadsheets(activeToken)
@@ -386,7 +582,7 @@ export default function App() {
             setSpreadsheetTitle(info.title);
             setSpreadsheetUrl(info.spreadsheetUrl);
             setSheetIds(info.sheetIds);
-            await loadFromSheet(activeToken, info.spreadsheetId, true);
+            await loadFromSheet(activeToken, info.spreadsheetId, true, { knownInfo: info });
             return;
           } catch (err) {
             if (handleAuthError(err)) return;
@@ -402,7 +598,7 @@ export default function App() {
             setSpreadsheetTitle(existing.title);
             setSpreadsheetUrl(existing.spreadsheetUrl);
             setSheetIds(existing.sheetIds);
-            await loadFromSheet(activeToken, existing.spreadsheetId, true);
+            await loadFromSheet(activeToken, existing.spreadsheetId, true, { knownInfo: existing });
           } else {
             setSpreadsheetId(null);
           }
@@ -452,17 +648,44 @@ export default function App() {
     discoverOrConnectSheet,
   ]);
 
-  // 2-way automatic pull when returning from Google Sheets app or periodically
+  // Pre-warm main inactive view chunks when browser is idle so tab switching is instantaneous
+  useEffect(() => {
+    if (needsAuth || !spreadsheetId) return;
+    const warmChunks = () => {
+      void loadFinanceModule();
+      void loadCalendarModule();
+      void loadGoalsModule();
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const idleId = w.requestIdleCallback(warmChunks, { timeout: 2000 });
+      return () => w.cancelIdleCallback?.(idleId);
+    }
+    const timer = window.setTimeout(warmChunks, 1200);
+    return () => window.clearTimeout(timer);
+  }, [needsAuth, spreadsheetId]);
+
+  // 2-way automatic pull when returning from Google Sheets app or periodically (throttled & deduplicated)
   useEffect(() => {
     if (!autoSyncEnabled || needsAuth || !token || !spreadsheetId) return;
 
     let resumeTimer: number | null = null;
     const handleVisibility = () => {
       if (document.visibilityState === 'visible' && !isMutating) {
+        if (shouldSkipAutoSync(lastSyncAtMsRef.current, Date.now(), 12_000)) {
+          return;
+        }
         // Brief delay lets Android reconnect Wi-Fi/5G after returning from the home screen
         if (resumeTimer !== null) window.clearTimeout(resumeTimer);
         resumeTimer = window.setTimeout(() => {
-          if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+          if (
+            document.visibilityState === 'visible' &&
+            navigator.onLine !== false &&
+            !shouldSkipAutoSync(lastSyncAtMsRef.current, Date.now(), 12_000)
+          ) {
             void loadFromSheet(token, spreadsheetId, false);
           }
         }, 450);
@@ -470,10 +693,15 @@ export default function App() {
     };
 
     const intervalId = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && !isMutating && navigator.onLine !== false) {
+      if (
+        document.visibilityState === 'visible' &&
+        !isMutating &&
+        navigator.onLine !== false &&
+        !shouldSkipAutoSync(lastSyncAtMsRef.current, Date.now(), 30_000)
+      ) {
         void loadFromSheet(token, spreadsheetId, false);
       }
-    }, 45_000);
+    }, 60_000);
 
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
@@ -520,6 +748,8 @@ export default function App() {
     try {
       const result = await googleSignIn({ forceAccountSelect: true });
       if (result) {
+        invalidateSpreadsheetMetaCache();
+        invalidateGoogleCalendarCache();
         hasAppliedDefaultTabRef.current = false;
         setHasDiscoveredSheet(false);
         setUser(result.user);
@@ -531,6 +761,8 @@ export default function App() {
         setGoogleEvents([]);
         setCalendarPermissionNeeded(false);
         setGoals([]);
+        setDebts([]);
+        setDebtRepayments([]);
         setAccountProfile(DEFAULT_ACCOUNT_PROFILE);
         setDriveFiles([]);
         showToast(`Đã chuyển sang tài khoản ${result.user.email || 'Google mới'}.`);
@@ -652,6 +884,8 @@ export default function App() {
   const handleSignOut = async () => {
     const emailToClear = user?.email;
     await logout();
+    invalidateSpreadsheetMetaCache();
+    invalidateGoogleCalendarCache();
     clearWorkspaceCache(emailToClear);
     clearLastActiveTab(emailToClear);
     hasAppliedDefaultTabRef.current = false;
@@ -664,6 +898,8 @@ export default function App() {
     setGoogleEvents([]);
     setCalendarPermissionNeeded(false);
     setGoals([]);
+    setDebts([]);
+    setDebtRepayments([]);
     setAccountProfile(DEFAULT_ACCOUNT_PROFILE);
     setNeedsAuth(true);
     setAuthNotice(null);
@@ -762,14 +998,24 @@ export default function App() {
         const activeToken = await ensureActiveToken();
         if (!activeToken) return;
         if (existing) {
-          await updateTransactionInSheet(activeToken, spreadsheetId, {
-            ...tx,
-            rowIndex: existing.rowIndex,
-          });
+          const updatedTx: Transaction = { ...tx, rowIndex: existing.rowIndex };
+          await updateTransactionInSheet(activeToken, spreadsheetId, updatedTx);
+          const nextTransactions = upsertRowItem(workspaceRef.current.transactions, updatedTx);
+          setTransactions(nextTransactions);
+          persistLocalSnapshot({ transactions: nextTransactions });
         } else {
-          await appendTransactionToSheet(activeToken, spreadsheetId, tx);
+          const insertedRow = await appendTransactionToSheet(activeToken, spreadsheetId, tx);
+          if (insertedRow && insertedRow > 1) {
+            const nextTransactions = upsertRowItem(workspaceRef.current.transactions, {
+              ...tx,
+              rowIndex: insertedRow,
+            });
+            setTransactions(nextTransactions);
+            persistLocalSnapshot({ transactions: nextTransactions });
+          } else {
+            await loadFromSheet(activeToken, spreadsheetId, false, { includeCalendar: false });
+          }
         }
-        await loadFromSheet(activeToken, spreadsheetId, false);
         showToast(existing ? 'Đã cập nhật giao dịch lên Google Sheet.' : 'Đã thêm giao dịch vào Google Sheet.');
       },
     });
@@ -796,7 +1042,12 @@ export default function App() {
         const activeToken = await ensureActiveToken();
         if (!activeToken) return;
         await deleteSheetRow(activeToken, spreadsheetId, sheetId, tx.rowIndex);
-        await loadFromSheet(activeToken, spreadsheetId, false);
+        const nextTransactions = applyRowDeletionShift(
+          workspaceRef.current.transactions,
+          tx.rowIndex
+        );
+        setTransactions(nextTransactions);
+        persistLocalSnapshot({ transactions: nextTransactions });
         showToast('Đã xóa giao dịch khỏi Google Sheet.');
       },
     });
@@ -823,7 +1074,7 @@ export default function App() {
         const activeToken = await ensureActiveToken();
         if (!activeToken) return;
         await appendTransactionsBatchToSheet(activeToken, spreadsheetId, items);
-        await loadFromSheet(activeToken, spreadsheetId, false);
+        await loadFromSheet(activeToken, spreadsheetId, false, { includeCalendar: false });
         showToast(`Đã nhập ${items.length} khoản thu chi vào Google Sheet.`);
       },
     });
@@ -834,7 +1085,12 @@ export default function App() {
     if (!spreadsheetId) return;
     const activeToken = await ensureActiveToken();
     if (!activeToken) return;
-    await loadFromSheet(activeToken, spreadsheetId, false);
+    invalidateSpreadsheetMetaCache(spreadsheetId);
+    invalidateGoogleCalendarCache();
+    await loadFromSheet(activeToken, spreadsheetId, false, {
+      forceVerifyTabs: true,
+      includeCalendar: true,
+    });
     showToast('Đã cấu hình đủ 6 tab (gồm VayNo & LichSuTraNo) và đồng bộ Google Sheet.');
   };
 
@@ -855,16 +1111,29 @@ export default function App() {
       onConfirm: async () => {
         const activeToken = await ensureActiveToken();
         if (!activeToken) return;
-        await ensureSpreadsheetTabs(activeToken, spreadsheetId);
-        if (existing) {
-          await updateDebtInSheet(activeToken, spreadsheetId, {
-            ...debt,
-            rowIndex: existing.rowIndex,
-          });
-        } else {
-          await appendDebtToSheet(activeToken, spreadsheetId, debt);
+        if (!hasAllRequiredSheetIds(workspaceRef.current.sheetIds)) {
+          const info = await ensureSpreadsheetTabs(activeToken, spreadsheetId);
+          setSheetIds(info.sheetIds);
         }
-        await loadFromSheet(activeToken, spreadsheetId, false);
+        if (existing) {
+          const updatedDebt: DebtRecord = { ...debt, rowIndex: existing.rowIndex };
+          await updateDebtInSheet(activeToken, spreadsheetId, updatedDebt);
+          const nextDebts = upsertRowItem(workspaceRef.current.debts, updatedDebt);
+          setDebts(nextDebts);
+          persistLocalSnapshot({ debts: nextDebts });
+        } else {
+          const insertedRow = await appendDebtToSheet(activeToken, spreadsheetId, debt);
+          if (insertedRow && insertedRow > 1) {
+            const nextDebts = upsertRowItem(workspaceRef.current.debts, {
+              ...debt,
+              rowIndex: insertedRow,
+            });
+            setDebts(nextDebts);
+            persistLocalSnapshot({ debts: nextDebts });
+          } else {
+            await loadFromSheet(activeToken, spreadsheetId, false, { includeCalendar: false });
+          }
+        }
         showToast(
           existing
             ? 'Đã cập nhật khoản vay trên tab VayNo.'
@@ -895,7 +1164,9 @@ export default function App() {
         const activeToken = await ensureActiveToken();
         if (!activeToken) return;
         await deleteSheetRow(activeToken, spreadsheetId, sheetId, debt.rowIndex);
-        await loadFromSheet(activeToken, spreadsheetId, false);
+        const nextDebts = applyRowDeletionShift(workspaceRef.current.debts, debt.rowIndex);
+        setDebts(nextDebts);
+        persistLocalSnapshot({ debts: nextDebts });
         showToast('Đã xóa khoản vay khỏi Google Sheet.');
       },
     });
@@ -926,7 +1197,10 @@ export default function App() {
       onConfirm: async () => {
         const activeToken = await ensureActiveToken();
         if (!activeToken) return;
-        await ensureSpreadsheetTabs(activeToken, spreadsheetId);
+        if (!hasAllRequiredSheetIds(workspaceRef.current.sheetIds)) {
+          const info = await ensureSpreadsheetTabs(activeToken, spreadsheetId);
+          setSheetIds(info.sheetIds);
+        }
 
         const updatedDebt: DebtRecord = {
           ...payload.debt,
@@ -964,12 +1238,45 @@ export default function App() {
               }
             : undefined;
 
-        await recordDebtRepaymentInSheet(activeToken, spreadsheetId, {
-          updatedDebt,
-          repayment,
-          expenseTransaction,
+        const { repaymentRowIndex, expenseRowIndex } = await recordDebtRepaymentInSheet(
+          activeToken,
+          spreadsheetId,
+          {
+            updatedDebt,
+            repayment,
+            expenseTransaction,
+          }
+        );
+
+        const nextDebts = upsertRowItem(workspaceRef.current.debts, updatedDebt);
+        const nextRepayments =
+          repaymentRowIndex && repaymentRowIndex > 1
+            ? upsertRowItem(workspaceRef.current.debtRepayments, {
+                ...repayment,
+                rowIndex: repaymentRowIndex,
+              })
+            : workspaceRef.current.debtRepayments;
+        const nextTransactions =
+          expenseTransaction && expenseRowIndex && expenseRowIndex > 1
+            ? upsertRowItem(workspaceRef.current.transactions, {
+                ...expenseTransaction,
+                rowIndex: expenseRowIndex,
+              })
+            : workspaceRef.current.transactions;
+
+        setDebts(nextDebts);
+        setDebtRepayments(nextRepayments);
+        setTransactions(nextTransactions);
+        persistLocalSnapshot({
+          debts: nextDebts,
+          debtRepayments: nextRepayments,
+          transactions: nextTransactions,
         });
-        await loadFromSheet(activeToken, spreadsheetId, false);
+
+        if (!repaymentRowIndex || (expenseTransaction && !expenseRowIndex)) {
+          void loadFromSheet(activeToken, spreadsheetId, false, { includeCalendar: false });
+        }
+
         showToast(
           preview.willSettle
             ? `Chúc mừng! Đã tất toán "${payload.debt.tenKhoanVay}" và đồng bộ Sheet.`
@@ -995,9 +1302,12 @@ export default function App() {
       onConfirm: async () => {
         const activeToken = await ensureActiveToken();
         if (!activeToken) return;
-        await ensureSpreadsheetTabs(activeToken, spreadsheetId);
+        if (!hasAllRequiredSheetIds(workspaceRef.current.sheetIds)) {
+          const info = await ensureSpreadsheetTabs(activeToken, spreadsheetId);
+          setSheetIds(info.sheetIds);
+        }
         await appendDebtsBatchToSheet(activeToken, spreadsheetId, items);
-        await loadFromSheet(activeToken, spreadsheetId, false);
+        await loadFromSheet(activeToken, spreadsheetId, false, { includeCalendar: false });
         showToast(`Đã tải ${items.length} khoản vay lên Google Sheet.`);
       },
     });
@@ -1023,7 +1333,7 @@ export default function App() {
         const activeToken = await ensureActiveToken();
         if (!activeToken) return;
         await appendTasksBatchToSheet(activeToken, spreadsheetId, items);
-        await loadFromSheet(activeToken, spreadsheetId, false);
+        await loadFromSheet(activeToken, spreadsheetId, false, { includeCalendar: false });
         showToast(`Đã tải ${items.length} công việc lên Google Sheet.`);
       },
     });
@@ -1045,7 +1355,7 @@ export default function App() {
         const activeToken = await ensureActiveToken();
         if (!activeToken) return;
         await appendGoalsBatchToSheet(activeToken, spreadsheetId, items);
-        await loadFromSheet(activeToken, spreadsheetId, false);
+        await loadFromSheet(activeToken, spreadsheetId, false, { includeCalendar: false });
         showToast(`Đã tải ${items.length} mục tiêu lên Google Sheet.`);
       },
     });
@@ -1123,18 +1433,36 @@ export default function App() {
         };
 
         if (existing && existing.rowIndex > 0) {
-          await updateTaskInSheet(activeToken, spreadsheetId, {
+          const updatedTask: CalendarTask = {
             ...taskToSave,
             rowIndex: existing.rowIndex,
-          });
+          };
+          await updateTaskInSheet(activeToken, spreadsheetId, updatedTask);
+          const nextTasks = upsertRowItem(workspaceRef.current.tasks, updatedTask);
+          setTasks(nextTasks);
+          persistLocalSnapshot({ tasks: nextTasks });
         } else {
-          await appendTaskToSheet(activeToken, spreadsheetId, {
+          const draftTask: Omit<CalendarTask, 'rowIndex'> = {
             ...taskToSave,
             id: taskToSave.id.startsWith('gcal_') ? createItemId('cv') : taskToSave.id,
-          });
+          };
+          const insertedRow = await appendTaskToSheet(activeToken, spreadsheetId, draftTask);
+          if (insertedRow && insertedRow > 1) {
+            const nextTasks = upsertRowItem(workspaceRef.current.tasks, {
+              ...draftTask,
+              rowIndex: insertedRow,
+            });
+            setTasks(nextTasks);
+            persistLocalSnapshot({ tasks: nextTasks });
+          } else {
+            await loadFromSheet(activeToken, spreadsheetId, false, { includeCalendar: false });
+          }
         }
 
-        await loadFromSheet(activeToken, spreadsheetId, false);
+        if (willSyncGCal && !calendarSyncSkippedByPerm) {
+          void loadGoogleCalendar(activeToken, true);
+        }
+
         showToast(
           calendarSyncSkippedByPerm
             ? 'Đã lưu vào Sheet (cần cấp quyền Google Calendar để đồng bộ lịch).'
@@ -1179,23 +1507,34 @@ export default function App() {
           updatedAt: new Date().toISOString(),
         };
 
+        const tasksPromises: Array<Promise<unknown>> = [];
         if (hasGCalEvent && task.googleEventId) {
-          try {
-            await updateGoogleCalendarEvent(activeToken, task.googleEventId, updatedTask);
-          } catch (err) {
-            if (err instanceof CalendarPermissionError) {
-              setCalendarPermissionNeeded(true);
-            } else {
-              throw err;
-            }
-          }
+          tasksPromises.push(
+            updateGoogleCalendarEvent(activeToken, task.googleEventId, updatedTask).catch((err) => {
+              if (err instanceof CalendarPermissionError) {
+                setCalendarPermissionNeeded(true);
+              } else {
+                throw err;
+              }
+            })
+          );
         }
 
         if (hasSheetRow) {
-          await updateTaskInSheet(activeToken, spreadsheetId, updatedTask);
+          tasksPromises.push(updateTaskInSheet(activeToken, spreadsheetId, updatedTask));
         }
 
-        await loadFromSheet(activeToken, spreadsheetId, false);
+        await Promise.all(tasksPromises);
+
+        if (hasSheetRow) {
+          const nextTasks = upsertRowItem(workspaceRef.current.tasks, updatedTask);
+          setTasks(nextTasks);
+          persistLocalSnapshot({ tasks: nextTasks });
+        }
+        if (hasGCalEvent) {
+          void loadGoogleCalendar(activeToken, true);
+        }
+
         showToast(
           nextDone
             ? hasGCalEvent
@@ -1241,23 +1580,34 @@ export default function App() {
         const activeToken = await ensureActiveToken();
         if (!activeToken) return;
 
+        const deletePromises: Array<Promise<unknown>> = [];
         if (hasGCalEvent && task.googleEventId) {
-          try {
-            await deleteGoogleCalendarEvent(activeToken, task.googleEventId);
-          } catch (err) {
-            if (err instanceof CalendarPermissionError) {
-              setCalendarPermissionNeeded(true);
-            } else {
-              throw err;
-            }
-          }
+          deletePromises.push(
+            deleteGoogleCalendarEvent(activeToken, task.googleEventId).catch((err) => {
+              if (err instanceof CalendarPermissionError) {
+                setCalendarPermissionNeeded(true);
+              } else {
+                throw err;
+              }
+            })
+          );
         }
 
         if (hasSheetRow && typeof sheetId === 'number') {
-          await deleteSheetRow(activeToken, spreadsheetId, sheetId, task.rowIndex);
+          deletePromises.push(deleteSheetRow(activeToken, spreadsheetId, sheetId, task.rowIndex));
         }
 
-        await loadFromSheet(activeToken, spreadsheetId, false);
+        await Promise.all(deletePromises);
+
+        if (hasSheetRow) {
+          const nextTasks = applyRowDeletionShift(workspaceRef.current.tasks, task.rowIndex);
+          setTasks(nextTasks);
+          persistLocalSnapshot({ tasks: nextTasks });
+        }
+        if (hasGCalEvent && task.googleEventId) {
+          setGoogleEvents((prev) => prev.filter((ev) => ev.id !== task.googleEventId));
+        }
+
         showToast(
           hasSheetRow && hasGCalEvent
             ? 'Đã xóa khỏi Sheet & Google Calendar.'
@@ -1310,19 +1660,12 @@ export default function App() {
         const freshToken = await ensureActiveToken();
         if (!freshToken) return;
 
-        const pauseIfMany = (index: number, total: number) =>
-          total > 10 && index > 0
-            ? new Promise<void>((resolve) => window.setTimeout(resolve, 120))
-            : Promise.resolve();
-
         const sheetRowsToBatchUpdate: CalendarTask[] = [];
 
-        // 1. Push unlinked Sheet tasks to Google Calendar & collect GoogleEventIDs for 1 batched Sheet update
+        // 1. Push unlinked Sheet tasks to Google Calendar with bounded concurrency (3x faster, quota-safe)
         let pushFailed = false;
         try {
-          for (let i = 0; i < plan.toPushToGoogle.length; i++) {
-            await pauseIfMany(i, plan.toPushToGoogle.length);
-            const sTask = plan.toPushToGoogle[i];
+          await runWithConcurrency(plan.toPushToGoogle, 3, async (sTask) => {
             const created = await createGoogleCalendarEvent(freshToken, sTask);
             if (sTask.rowIndex > 1) {
               sheetRowsToBatchUpdate.push({
@@ -1331,7 +1674,7 @@ export default function App() {
                 updatedAt: created.updated || new Date().toISOString(),
               });
             }
-          }
+          });
         } catch (err) {
           pushFailed = true;
           throw err;
@@ -1346,7 +1689,9 @@ export default function App() {
           }
         }
 
-        // 2. Pull all native Google Calendar events into CongViec Sheet in ONE batched append request (avoids 60 writes/min quota)
+        // 2. Pull all native Google Calendar events into CongViec Sheet + batch-update modified Sheet rows + push Sheet->Google updates concurrently
+        const syncTasks: Array<Promise<unknown>> = [];
+
         if (plan.toPullToSheet.length > 0) {
           const rowsToAppend: Array<Omit<CalendarTask, 'rowIndex'>> = plan.toPullToSheet.map(
             (gTask) => ({
@@ -1355,10 +1700,9 @@ export default function App() {
               updatedAt: gTask.updatedAt || new Date().toISOString(),
             })
           );
-          await appendTasksBatchToSheet(freshToken, spreadsheetId, rowsToAppend);
+          syncTasks.push(appendTasksBatchToSheet(freshToken, spreadsheetId, rowsToAppend));
         }
 
-        // 3. Batch-update all Sheet rows where Google Calendar is newer (plus any newly linked GoogleEventIDs)
         for (const { sheetTask, fromGoogle } of plan.toUpdateInSheet) {
           sheetRowsToBatchUpdate.push({
             ...sheetTask,
@@ -1375,17 +1719,21 @@ export default function App() {
           });
         }
         if (sheetRowsToBatchUpdate.length > 0) {
-          await updateTasksBatchInSheet(freshToken, spreadsheetId, sheetRowsToBatchUpdate);
+          syncTasks.push(updateTasksBatchInSheet(freshToken, spreadsheetId, sheetRowsToBatchUpdate));
         }
 
-        // 4. Update Google Calendar events where Sheet row is newer
-        for (let i = 0; i < plan.toUpdateInGoogle.length; i++) {
-          await pauseIfMany(i, plan.toUpdateInGoogle.length);
-          const { sheetTask, googleEventId } = plan.toUpdateInGoogle[i];
-          await updateGoogleCalendarEvent(freshToken, googleEventId, sheetTask);
+        if (plan.toUpdateInGoogle.length > 0) {
+          syncTasks.push(
+            runWithConcurrency(plan.toUpdateInGoogle, 3, async ({ sheetTask, googleEventId }) => {
+              await updateGoogleCalendarEvent(freshToken, googleEventId, sheetTask);
+            })
+          );
         }
 
-        await loadFromSheet(freshToken, spreadsheetId, false);
+        await Promise.all(syncTasks);
+
+        invalidateGoogleCalendarCache();
+        await loadFromSheet(freshToken, spreadsheetId, false, { includeCalendar: true });
         showToast(`Đã đồng bộ 2 chiều ${plan.totalOperations} mục với Google Calendar.`);
       },
     });
@@ -1411,14 +1759,24 @@ export default function App() {
         const activeToken = await ensureActiveToken();
         if (!activeToken) return;
         if (existing) {
-          await updateGoalInSheet(activeToken, spreadsheetId, {
-            ...goal,
-            rowIndex: existing.rowIndex,
-          });
+          const updatedGoal: PersonalGoal = { ...goal, rowIndex: existing.rowIndex };
+          await updateGoalInSheet(activeToken, spreadsheetId, updatedGoal);
+          const nextGoals = upsertRowItem(workspaceRef.current.goals, updatedGoal);
+          setGoals(nextGoals);
+          persistLocalSnapshot({ goals: nextGoals });
         } else {
-          await appendGoalToSheet(activeToken, spreadsheetId, goal);
+          const insertedRow = await appendGoalToSheet(activeToken, spreadsheetId, goal);
+          if (insertedRow && insertedRow > 1) {
+            const nextGoals = upsertRowItem(workspaceRef.current.goals, {
+              ...goal,
+              rowIndex: insertedRow,
+            });
+            setGoals(nextGoals);
+            persistLocalSnapshot({ goals: nextGoals });
+          } else {
+            await loadFromSheet(activeToken, spreadsheetId, false, { includeCalendar: false });
+          }
         }
-        await loadFromSheet(activeToken, spreadsheetId, false);
         showToast(existing ? 'Đã cập nhật mục tiêu lên Google Sheet.' : 'Đã thêm mục tiêu vào Google Sheet.');
       },
     });
@@ -1440,13 +1798,16 @@ export default function App() {
       onConfirm: async () => {
         const activeToken = await ensureActiveToken();
         if (!activeToken) return;
-        await updateGoalInSheet(activeToken, spreadsheetId, {
+        const updatedGoal: PersonalGoal = {
           ...goal,
           currentValue: nextValue,
           status: nextStatus,
           updatedAt: new Date().toISOString(),
-        });
-        await loadFromSheet(activeToken, spreadsheetId, false);
+        };
+        await updateGoalInSheet(activeToken, spreadsheetId, updatedGoal);
+        const nextGoals = upsertRowItem(workspaceRef.current.goals, updatedGoal);
+        setGoals(nextGoals);
+        persistLocalSnapshot({ goals: nextGoals });
         showToast('Đã cập nhật tiến độ mục tiêu lên Google Sheet.');
       },
     });
@@ -1473,7 +1834,9 @@ export default function App() {
         const activeToken = await ensureActiveToken();
         if (!activeToken) return;
         await deleteSheetRow(activeToken, spreadsheetId, sheetId, goal.rowIndex);
-        await loadFromSheet(activeToken, spreadsheetId, false);
+        const nextGoals = applyRowDeletionShift(workspaceRef.current.goals, goal.rowIndex);
+        setGoals(nextGoals);
+        persistLocalSnapshot({ goals: nextGoals });
         showToast('Đã xóa mục tiêu khỏi Google Sheet.');
       },
     });
@@ -1503,7 +1866,8 @@ export default function App() {
         const activeToken = await ensureActiveToken();
         if (!activeToken) return;
         await saveAccountProfileToSheet(activeToken, spreadsheetId, nextProfile);
-        await loadFromSheet(activeToken, spreadsheetId, false);
+        setAccountProfile(nextProfile);
+        persistLocalSnapshot({ accountProfile: nextProfile });
         showToast('Đã lưu cấu hình tài khoản lên Google Sheet.');
       },
     });
@@ -1527,13 +1891,14 @@ export default function App() {
         `Số dư gốc ban đầu: ${formatVnd(settings.emergencyFundInitialBalance)}`,
         settings.useManualEssentialMonthly && settings.manualEssentialMonthly > 0
           ? `Chi thiết yếu/tháng (nhập tay): ${formatVnd(settings.manualEssentialMonthly)}`
-          : 'Chi thiết yếu/tháng: Tự động tính trung bình 7 danh mục bắt buộc',
+          : 'Chi thiết yếu/tháng: Tự động tính trung bình các danh mục sinh tồn',
       ],
       onConfirm: async () => {
         const activeToken = await ensureActiveToken();
         if (!activeToken) return;
         await saveAccountProfileToSheet(activeToken, spreadsheetId, nextProfile);
-        await loadFromSheet(activeToken, spreadsheetId, false);
+        setAccountProfile(nextProfile);
+        persistLocalSnapshot({ accountProfile: nextProfile });
         showToast('Đã lưu Quỹ dự phòng lên Google Sheet.');
       },
     });
@@ -1588,16 +1953,25 @@ export default function App() {
   if (!spreadsheetId) {
     return (
       <>
-        <SheetSetupScreen
-          userEmail={user.email || ''}
-          userName={user.displayName || ''}
-          driveFiles={driveFiles}
-          isBusy={isMutating}
-          error={syncError}
-          onCreateNewSheet={requestCreateNewSheet}
-          onConnectExistingSheet={requestConnectExistingSheet}
-          onSignOut={handleSignOut}
-        />
+        <Suspense
+          fallback={
+            <div className="min-h-dvh bg-slate-50 flex flex-col items-center justify-center gap-3 p-6">
+              <Loader2 className="h-7 w-7 animate-spin text-blue-700" />
+              <p className="text-sm font-medium text-slate-600">Đang chuẩn bị giao diện thiết lập...</p>
+            </div>
+          }
+        >
+          <SheetSetupScreen
+            userEmail={user.email || ''}
+            userName={user.displayName || ''}
+            driveFiles={driveFiles}
+            isBusy={isMutating}
+            error={syncError}
+            onCreateNewSheet={requestCreateNewSheet}
+            onConnectExistingSheet={requestConnectExistingSheet}
+            onSignOut={handleSignOut}
+          />
+        </Suspense>
         <ConfirmActionDialog
           dialog={confirmDialog}
           isBusy={isMutating}
@@ -1647,6 +2021,8 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
+                onMouseEnter={() => preloadTabChunk(item.id)}
+                onFocus={() => preloadTabChunk(item.id)}
                 onClick={() => handleSelectTab(item.id)}
                 className={`w-full min-h-[34px] px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors ${
                   isActive
@@ -1794,118 +2170,125 @@ export default function App() {
             </div>
           )}
 
-          {activeTab === 'calendar' && (
-            <CalendarView
-              tasks={mergedCalendarTasks}
-              isLoading={isInitialDataLoad}
-              defaultViewMode={accountProfile.defaultCalendarView}
-              googleCalendarCount={googleEvents.length}
-              pendingCalendarSyncCount={calendarSyncPlan.totalOperations}
-              isSyncingCalendar={isSyncingCalendar}
-              calendarSyncEnabled={calendarSyncEnabled}
-              calendarPermissionNeeded={calendarPermissionNeeded}
-              onSyncGoogleCalendar={() => void requestTwoWayCalendarSync()}
-              onGrantCalendarPermission={() => void handleGrantCalendarPermission()}
-              onSaveTask={requestSaveTask}
-              onImportTasks={requestImportTasks}
-              onToggleTaskComplete={requestToggleTaskComplete}
-              onDeleteTask={requestDeleteTask}
-            />
-          )}
+          <Suspense fallback={<TabViewSkeleton />}>
+            {activeTab === 'calendar' && (
+              <CalendarView
+                tasks={mergedCalendarTasks}
+                isLoading={isInitialDataLoad}
+                defaultViewMode={accountProfile.defaultCalendarView}
+                googleCalendarCount={googleEvents.length}
+                pendingCalendarSyncCount={calendarSyncPlan.totalOperations}
+                isSyncingCalendar={isSyncingCalendar}
+                calendarSyncEnabled={calendarSyncEnabled}
+                calendarPermissionNeeded={calendarPermissionNeeded}
+                onSyncGoogleCalendar={() => void requestTwoWayCalendarSync()}
+                onGrantCalendarPermission={() => void handleGrantCalendarPermission()}
+                onSaveTask={requestSaveTask}
+                onImportTasks={requestImportTasks}
+                onToggleTaskComplete={requestToggleTaskComplete}
+                onDeleteTask={requestDeleteTask}
+              />
+            )}
 
-          {activeTab === 'finance' && (
-            <FinanceView
-              transactions={transactions}
-              debts={debts}
-              debtRepayments={debtRepayments}
-              isLoading={isInitialDataLoad}
-              isSyncing={isSyncing}
-              userEmail={user.email || undefined}
-              monthlyBudget={accountProfile.monthlyBudget}
-              wallets={accountProfile.wallets}
-              emergencyFundInitialBalance={accountProfile.emergencyFundInitialBalance ?? 0}
-              manualEssentialMonthly={accountProfile.manualEssentialMonthly ?? 0}
-              useManualEssentialMonthly={accountProfile.useManualEssentialMonthly ?? false}
-              onSaveEmergencyFundSettings={requestSaveEmergencyFundSettings}
-              onSaveTransaction={requestSaveTransaction}
-              onImportTransactions={requestImportTransactions}
-              onDeleteTransaction={requestDeleteTransaction}
-              onInitAndSyncSheets={() => void handleInitAndSyncSheets()}
-              onSaveDebt={requestSaveDebt}
-              onImportDebts={requestImportDebts}
-              onDeleteDebt={requestDeleteDebt}
-              onRecordRepayment={requestRecordDebtRepayment}
-            />
-          )}
+            {activeTab === 'finance' && (
+              <FinanceView
+                transactions={transactions}
+                debts={debts}
+                debtRepayments={debtRepayments}
+                isLoading={isInitialDataLoad}
+                isSyncing={isSyncing}
+                userEmail={user.email || undefined}
+                monthlyBudget={accountProfile.monthlyBudget}
+                wallets={accountProfile.wallets}
+                emergencyFundInitialBalance={accountProfile.emergencyFundInitialBalance ?? 0}
+                manualEssentialMonthly={accountProfile.manualEssentialMonthly ?? 0}
+                useManualEssentialMonthly={accountProfile.useManualEssentialMonthly ?? false}
+                onSaveEmergencyFundSettings={requestSaveEmergencyFundSettings}
+                onSaveTransaction={requestSaveTransaction}
+                onImportTransactions={requestImportTransactions}
+                onDeleteTransaction={requestDeleteTransaction}
+                onInitAndSyncSheets={() => void handleInitAndSyncSheets()}
+                onSaveDebt={requestSaveDebt}
+                onImportDebts={requestImportDebts}
+                onDeleteDebt={requestDeleteDebt}
+                onRecordRepayment={requestRecordDebtRepayment}
+              />
+            )}
 
-          {activeTab === 'goals' && (
-            <GoalsView
-              goals={goals}
-              isLoading={isInitialDataLoad}
-              onSaveGoal={requestSaveGoal}
-              onImportGoals={requestImportGoals}
-              onQuickIncrementGoal={requestQuickIncrementGoal}
-              onDeleteGoal={requestDeleteGoal}
-            />
-          )}
+            {activeTab === 'goals' && (
+              <GoalsView
+                goals={goals}
+                isLoading={isInitialDataLoad}
+                onSaveGoal={requestSaveGoal}
+                onImportGoals={requestImportGoals}
+                onQuickIncrementGoal={requestQuickIncrementGoal}
+                onDeleteGoal={requestDeleteGoal}
+              />
+            )}
 
-          {activeTab === 'sync' && (
-            <SyncSettingsView
-              userEmail={user.email || ''}
-              userName={accountProfile.displayName || user.displayName || ''}
-              spreadsheetId={spreadsheetId}
-              spreadsheetTitle={spreadsheetTitle}
-              spreadsheetUrl={spreadsheetUrl}
-              driveFiles={driveFiles}
-              lastSyncedAt={lastSyncedAt}
-              isSyncing={isSyncing}
-              autoSyncEnabled={autoSyncEnabled}
-              counts={{
-                transactions: transactions.length,
-                tasks: tasks.length,
-                goals: goals.length,
-                debts: debts.length,
-                debtRepayments: debtRepayments.length,
-              }}
-              googleCalendarCount={googleEvents.length}
-              pendingCalendarSyncCount={calendarSyncPlan.totalOperations}
-              calendarSyncEnabled={calendarSyncEnabled}
-              isSyncingCalendar={isSyncingCalendar}
-              calendarPermissionNeeded={calendarPermissionNeeded}
-              onToggleCalendarSync={handleToggleCalendarSync}
-              onSyncGoogleCalendar={() => void requestTwoWayCalendarSync()}
-              onGrantCalendarPermission={() => void handleGrantCalendarPermission()}
-              onToggleAutoSync={setAutoSyncEnabled}
-              onSyncNow={async () => {
-                const activeToken = await ensureActiveToken();
-                if (!activeToken) return;
-                await loadFromSheet(activeToken, spreadsheetId, false);
-                showToast('Đã cấu hình đủ 6 tab chuẩn và đồng bộ Google Sheet.');
-                listAppSpreadsheets(activeToken)
-                  .then((files) => setDriveFiles(files))
-                  .catch(() => {});
-              }}
-              onConnectDifferentSheet={requestConnectExistingSheet}
-              onCreateNewSheet={requestCreateNewSheet}
-              onSignOut={handleSignOut}
-            />
-          )}
+            {activeTab === 'sync' && (
+              <SyncSettingsView
+                userEmail={user.email || ''}
+                userName={accountProfile.displayName || user.displayName || ''}
+                spreadsheetId={spreadsheetId}
+                spreadsheetTitle={spreadsheetTitle}
+                spreadsheetUrl={spreadsheetUrl}
+                driveFiles={driveFiles}
+                lastSyncedAt={lastSyncedAt}
+                isSyncing={isSyncing}
+                autoSyncEnabled={autoSyncEnabled}
+                counts={{
+                  transactions: transactions.length,
+                  tasks: tasks.length,
+                  goals: goals.length,
+                  debts: debts.length,
+                  debtRepayments: debtRepayments.length,
+                }}
+                googleCalendarCount={googleEvents.length}
+                pendingCalendarSyncCount={calendarSyncPlan.totalOperations}
+                calendarSyncEnabled={calendarSyncEnabled}
+                isSyncingCalendar={isSyncingCalendar}
+                calendarPermissionNeeded={calendarPermissionNeeded}
+                onToggleCalendarSync={handleToggleCalendarSync}
+                onSyncGoogleCalendar={() => void requestTwoWayCalendarSync()}
+                onGrantCalendarPermission={() => void handleGrantCalendarPermission()}
+                onToggleAutoSync={setAutoSyncEnabled}
+                onSyncNow={async () => {
+                  const activeToken = await ensureActiveToken();
+                  if (!activeToken) return;
+                  invalidateSpreadsheetMetaCache(spreadsheetId);
+                  invalidateGoogleCalendarCache();
+                  await loadFromSheet(activeToken, spreadsheetId, false, {
+                    forceVerifyTabs: true,
+                    includeCalendar: true,
+                  });
+                  showToast('Đã cấu hình đủ 6 tab chuẩn và đồng bộ Google Sheet.');
+                  listAppSpreadsheets(activeToken)
+                    .then((files) => setDriveFiles(files))
+                    .catch(() => {});
+                }}
+                onConnectDifferentSheet={requestConnectExistingSheet}
+                onCreateNewSheet={requestCreateNewSheet}
+                onSignOut={handleSignOut}
+              />
+            )}
 
-          {activeTab === 'account' && (
-            <AccountView
-              userEmail={user.email || ''}
-              userName={user.displayName || ''}
-              userPhotoUrl={user.photoURL}
-              spreadsheetTitle={spreadsheetTitle}
-              profile={accountProfile}
-              isBusy={isMutating || isLoggingIn || isSyncing}
-              onSaveProfile={requestSaveAccountProfile}
-              onSwitchAccount={() => void handleSwitchAccount()}
-              onRefreshSession={() => void handleRefreshSession()}
-              onClearLocalSheetCache={handleClearLocalSheetCache}
-              onSignOut={() => void handleSignOut()}
-            />
-          )}
+            {activeTab === 'account' && (
+              <AccountView
+                userEmail={user.email || ''}
+                userName={user.displayName || ''}
+                userPhotoUrl={user.photoURL}
+                spreadsheetTitle={spreadsheetTitle}
+                profile={accountProfile}
+                isBusy={isMutating || isLoggingIn || isSyncing}
+                onSaveProfile={requestSaveAccountProfile}
+                onSwitchAccount={() => void handleSwitchAccount()}
+                onRefreshSession={() => void handleRefreshSession()}
+                onClearLocalSheetCache={handleClearLocalSheetCache}
+                onSignOut={() => void handleSignOut()}
+              />
+            )}
+          </Suspense>
         </div>
       </main>
 
@@ -1921,6 +2304,8 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
+                onTouchStart={() => preloadTabChunk(item.id)}
+                onFocus={() => preloadTabChunk(item.id)}
                 onClick={() => handleSelectTab(item.id)}
                 className={`flex flex-col items-center justify-center gap-0.5 transition-colors ${
                   isActive ? 'text-blue-700' : 'text-slate-500 hover:text-slate-900'
